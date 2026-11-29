@@ -178,7 +178,7 @@ local function BuildAppearance(parent, root)
         if BD.db.abbreviate then return "abbreviated" end
         return BD.db.thousandSeparator ~= "none" and "separators" or "full"
     end
-    layout:Choice({ id = "numberFormat", get = NumberFormat, set = function(value)
+    layout:Choice({ id = "numberFormat", default = "full", get = NumberFormat, set = function(value)
         BD.db.abbreviate = value == "abbreviated"
         if value == "full" then BD.db.thousandSeparator = "none"
         elseif value == "separators" and BD.db.thousandSeparator == "none" then BD.db.thousandSeparator = "comma" end
@@ -252,6 +252,7 @@ local function BuildNameplatePlacement(layout)
         layout:Heading(L["Number position"])
         layout:Slider({
             id = "numberOffsetX",
+            default = 0,
             get = function()
                 local x = BD:GetNumberStyleOffsets()
                 return x
@@ -263,6 +264,7 @@ local function BuildNameplatePlacement(layout)
         }, L["X offset"], -200, 200, 1, PixelValue, Supports("styleOffsets"))
         layout:Slider({
             id = "numberOffsetY",
+            default = 0,
             get = function()
                 local _, y = BD:GetNumberStyleOffsets()
                 return y
@@ -427,6 +429,11 @@ end
 
 local damageMode = {
     id = "damageMode",
+    default = function()
+        local defaults = BD.DEFAULTS
+        if defaults.onlyMyDamage then return "personal" end
+        return defaults.allNameplates and "engaged" or "target"
+    end,
     get = function()
         if BD.db.onlyMyDamage then return "personal" end
         return BD.db.allNameplates and "engaged" or "target"
@@ -534,15 +541,13 @@ local function BuildSchools(layout, root)
     end)
 end
 
-local function BuildModern(parent, root, tabId)
-    local layout = NewLayout(parent, root, "modern", tabId)
-    if tabId == "attribution" then
-        BuildAttribution(layout, root)
-    elseif tabId == "schools" then
-        BuildSchools(layout, root)
-    else
-        BuildModernMode(layout)
-    end
+-- One page of sections (damage mode, attribution, instance profiles, schools); the section tabs
+-- jump between them.
+local function BuildModern(parent, root)
+    local layout = NewLayout(parent, root, "modern")
+    BuildModernMode(layout)
+    BuildAttribution(layout, root)
+    BuildSchools(layout, root)
     layout:Finish()
 end
 
@@ -552,7 +557,7 @@ BuildPreferences = function(layout, root)
     for _, option in ipairs(BD.LOCALE_OPTIONS) do
         localeOptions[#localeOptions + 1] = { id = option.id, label = BD:GetLocaleOptionLabel(option) }
     end
-    layout:Choice({ id = "locale", get = function() return BD.db.locale end,
+    layout:Choice({ id = "locale", default = BD.DEFAULTS.locale, get = function() return BD.db.locale end,
         set = function(value) BD:SetLocalePreference(value) end },
         L["Language"], localeOptions, L["Choose the language used by PlateSCT panels and messages."])
     local localeCode = BD:ResolveLocaleCode()
@@ -563,11 +568,10 @@ BuildPreferences = function(layout, root)
                 StaticPopup_Show("PLATESCT_TRANSLATION_ISSUES_URL")
             end)
     end
+    -- The live preview has its own switch beside the section tabs.
     layout:Heading(L["Settings window"])
     layout:Checkbox("settingsAnimations", L["Animate settings"],
         L["Use gentle fades and row reveals in this settings window. Combat animation is unaffected."])
-    layout:Checkbox("showOptionsPreview", L["Show live preview"],
-        L["Show sample hits, crits, and misses in the bottom preview drawer."])
 end
 
 local function BuildTransfer(parent, root)
@@ -647,11 +651,7 @@ BD.OptionsPages = {
 if IsModernAPI() then
     BD.OptionsPages[#BD.OptionsPages + 1] = {
         id = "modern", labelKey = "Modern API", subtitleKey = "Midnight & Forever damage modes and attribution.",
-        tabs = {
-            { id = "mode", labelKey = "Damage mode" },
-            { id = "attribution", labelKey = "Attribution" },
-            { id = "schools", labelKey = "Schools" },
-        }, build = BuildModern,
+        build = BuildModern,
     }
 end
 BD.OptionsUtilities = {

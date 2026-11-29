@@ -1,9 +1,19 @@
 local ADDON_NAME, BD = ...
 local L, W = BD.L, BD.OptionsWidgets
 
-local WINDOW_WIDTH, WINDOW_HEIGHT = 840, 640
-local SIDEBAR_WIDTH, HEADER_HEIGHT = 200, 64
-local BAR_HEIGHT, STAGE_HEIGHT = 44, 176
+-- The window: a sidebar of pages (each with its count of changed settings) and, beside it, the
+-- page title, a tab per section with the All / Changed filter and the preview switch, the preview
+-- band, the page's section cards and a footer.
+local WINDOW_WIDTH, WINDOW_HEIGHT = 1000, 780   -- default size
+local MIN_WIDTH, MIN_HEIGHT = 760, 640          -- smallest size the grip allows
+local SIDEBAR_WIDTH, HEADER_HEIGHT = 216, 88
+local TABS_HEIGHT, FOOTER_HEIGHT = 40, 52
+local STAGE_HEIGHT = 184                        -- the preview band under the section tabs
+local NAV_HEIGHT, UTILITY_HEIGHT = 38, 32
+local SEARCH_TOP = HEADER_HEIGHT + TABS_HEIGHT + 12
+local NAV_TOP = SEARCH_TOP + 34 + 10
+local PAGE_PAD = 24      -- the left edge of the title, the tabs and the cards
+local JUMP_ABOVE = 16    -- the room left above a section a tab jumps to
 -- Previews are never smaller than this, whatever the style or layout.
 local PREVIEW_SCALE, AREA_EDGE_INSET = 0.7, 4
 local C = W.COLORS or {}
@@ -13,7 +23,7 @@ local PAGE_ICONS = {
     placement = "Placement", sounds = "Sounds", modern = "Modern",
     help = "Help", diagnostics = "Diagnostics", transfer = "Transfer",
 }
-local session = { page = "general", tabs = {}, scroll = {} }
+local session = { page = "general", filter = "all", scroll = {} }
 
 -- Lua 5.1's lower() only folds ASCII. Keep search usable in the supported locales.
 local searchCase = {}
@@ -130,6 +140,8 @@ local function Dismiss(view, ox, oy)
     end)
 end
 
+-- A page that scrolls with the wheel and a slim thumb. `host.OnScroll`, when set, is called after
+-- every scroll or size change.
 local function CreateScrollView(parent, root)
     local host = CreateFrame("Frame", nil, parent)
     host:SetAllPoints(); host:Hide()
@@ -154,10 +166,12 @@ local function CreateScrollView(parent, root)
         local position = math.min(maximum, math.max(0, scroll:GetVerticalScroll()))
         if position ~= scroll:GetVerticalScroll() then scroll:SetVerticalScroll(position) end
         track:SetShown(maximum > 0 and height > 0)
-        if maximum <= 0 or height <= 0 then return end
-        local size = math.min(height, math.max(28, height * scroll:GetHeight() / child:GetHeight()))
-        thumb:SetHeight(size); thumb:ClearAllPoints()
-        thumb:SetPoint("TOP", track, "TOP", 0, -(height - size) * position / maximum)
+        if maximum > 0 and height > 0 then
+            local size = math.min(height, math.max(28, height * scroll:GetHeight() / child:GetHeight()))
+            thumb:SetHeight(size); thumb:ClearAllPoints()
+            thumb:SetPoint("TOP", track, "TOP", 0, -(height - size) * position / maximum)
+        end
+        if host.OnScroll then host.OnScroll(position, maximum) end
     end
     local function SetScroll(value)
         scroll:SetVerticalScroll(math.min(MaxScroll(), math.max(0, value)))
@@ -197,32 +211,40 @@ local function CreateScrollView(parent, root)
     end)
     host.scroll, host.child, host.UpdateScroll = scroll, child, Update
     host.SetScroll = function(_, value) SetScroll(value) end
+    host.MaxScroll = MaxScroll
     return host
 end
 
--- The drawer: a bar with the preview toggle and target test, and the sample stage beneath it.
--- Collapsed, only the bar remains along the bottom of the window.
-local function CreatePreview(root, content, bar)
-    local pane = CreateFrame("Frame", nil, content)
-    pane:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, 0)
-    pane:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
-    W.Paint(pane, C.drawer, 9, nil, "124")
-    local scaleLabel = W.Text(pane, string.format(L["Preview scale: %d%%"], math.floor(PREVIEW_SCALE * 100 + 0.5)), 0, 0, nil, nil, C.dim)
-    scaleLabel:ClearAllPoints()
-    scaleLabel:SetPoint("LEFT", root.previewToggle, "RIGHT", 6, 0)
+-- The preview: a band of its own between the section tabs and the page, so it keeps playing
+-- whichever page is open (the Preview switch hides it). Sample hits, crits and misses play in
+-- three columns. Nameplates layout only: Screen layout plays its areas on the screen instead.
+local function CreatePreview(root, main, band)
+    local pane = CreateFrame("Frame", nil, main)
+    pane:SetPoint("TOPLEFT", band, "BOTTOMLEFT", 0, 0)
+    pane:SetPoint("TOPRIGHT", band, "BOTTOMRIGHT", 0, 0)
+    pane:SetHeight(STAGE_HEIGHT)
+    pane:SetClipsChildren(true)
+    -- The darkest surface, with a rule under it: set apart from the page below.
+    W.Paint(pane, C.drawer, 0)
+    local rule = W.Line(pane, C.edge, "ARTWORK")
+    rule:SetHeight(1)
+    rule:SetPoint("BOTTOMLEFT"); rule:SetPoint("BOTTOMRIGHT")
+    local scaleLabel = W.SetSmall(W.Text(pane, string.format(L["Preview scale: %d%%"], math.floor(PREVIEW_SCALE * 100 + 0.5)),
+        PAGE_PAD, -10, nil, nil, C.dim))
     scaleLabel:SetWordWrap(false)
-    local areaLabel = W.Text(pane, "", 0, 0, nil, nil, C.muted)
+    local areaLabel = W.SetSmall(W.Text(pane, "", 0, 0, nil, nil, C.muted))
     areaLabel:ClearAllPoints()
     areaLabel:SetPoint("LEFT", scaleLabel, "RIGHT", 12, 0)
     areaLabel:SetWordWrap(false)
-    local note = W.Text(pane, L["Appearance only · Test on Target checks gameplay size."], 0, 0, nil, nil, C.dim)
+    local note = W.SetSmall(W.Text(pane, L["Appearance only · Test on Target checks gameplay size."], 0, 0, nil, nil, C.dim))
     note:ClearAllPoints()
-    note:SetPoint("BOTTOMRIGHT", pane, "BOTTOMRIGHT", -20, 12)
+    note:SetPoint("TOPLEFT", areaLabel, "TOPRIGHT", 16, 0)
+    note:SetPoint("TOPRIGHT", pane, "TOPRIGHT", -PAGE_PAD, -10)
     note:SetJustifyH("RIGHT")
     note:SetWordWrap(false)
     local columnsHost = CreateFrame("Frame", nil, pane)
-    columnsHost:SetPoint("TOPLEFT", 20, -10)
-    columnsHost:SetPoint("BOTTOMRIGHT", -20, 36)
+    columnsHost:SetPoint("TOPLEFT", PAGE_PAD - 4, -34)
+    columnsHost:SetPoint("BOTTOMRIGHT", -(PAGE_PAD - 4), 10)
     pane.stage, pane.viewport, pane.columns = columnsHost, columnsHost, {}
     local function LayoutColumns()
         local width = columnsHost:GetWidth()
@@ -302,33 +324,20 @@ local function CreatePreview(root, content, bar)
         areaLabel:SetText(area and string.format(L["Selected area: %s"], BD:GetScreenAreaLabel(area)) or "")
     end
     function pane:UpdateLayout()
-        local nameplates = not BD.Layout.IsScreen()
-        local open = nameplates and BD.db.showOptionsPreview and true or false
+        local open = not BD.Layout.IsScreen() and BD.db.showOptionsPreview and true or false
         self:SetShown(open)
-        bar:ClearAllPoints()
-        bar:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 0, open and STAGE_HEIGHT or 0)
-        bar:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, open and STAGE_HEIGHT or 0)
-        W.Paint(bar, C.drawer, 9, nil, open and "1234" or "124")
-        root.pageArea:ClearAllPoints()
-        root.pageArea:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(root.pageContentTop or 96))
-        root.pageArea:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", 0, 0)
-        local toggle = root.previewToggle
-        toggle:SetShown(nameplates)
-        toggle:SetText(open and L["Hide preview"] or L["Show preview"])
-        W.SetIcon(toggle.optionsIcon, open and "ChevronDown" or "ChevronUp")
-        toggle:SetWidth(toggle:GetFontString():GetStringWidth() + 50)
-        for _, view in pairs(root.views) do view:UpdateScroll() end
+        root:LayoutPages()
     end
     columnsHost:SetScript("OnSizeChanged", function() if pane:IsShown() then pane:FitStage() end end)
     return pane
 end
 
--- The default size is the minimum; the maximum is the screen area FitToScreen allows.
+-- The maximum is the screen area FitToScreen allows.
 local function ApplyResizeBounds(frame, maxWidth, maxHeight)
     if frame.SetResizeBounds then
-        frame:SetResizeBounds(WINDOW_WIDTH, WINDOW_HEIGHT, maxWidth, maxHeight)
+        frame:SetResizeBounds(MIN_WIDTH, MIN_HEIGHT, maxWidth, maxHeight)
     else
-        if frame.SetMinResize then frame:SetMinResize(WINDOW_WIDTH, WINDOW_HEIGHT) end
+        if frame.SetMinResize then frame:SetMinResize(MIN_WIDTH, MIN_HEIGHT) end
         if frame.SetMaxResize then frame:SetMaxResize(maxWidth, maxHeight) end
     end
 end
@@ -553,17 +562,25 @@ end
 
 local function BuildConfigFrame()
     local frame = CreateFrame("Frame", "PlateSCTConfigFrame", UIParent, "BackdropTemplate")
+    -- ESC looks the window up by this global name. A rebuilt window (language change) reuses the
+    -- name, and the game may keep the old frame under it, so point the name at this one.
+    _G["PlateSCTConfigFrame"] = frame
     frame:Hide(); frame:SetSize(WINDOW_WIDTH, WINDOW_HEIGHT); frame:SetPoint("CENTER")
     frame:SetFrameStrata("DIALOG"); frame:SetToplevel(true); frame:SetClampedToScreen(true)
     frame:EnableMouse(true); frame:SetMovable(true)
-    -- ESC closes the window through the game's special-frames list. Capturing the keyboard
-    -- instead needs SetPropagateKeyboardInput, which is blocked in combat and could swallow keys.
-    tinsert(UISpecialFrames, "PlateSCTConfigFrame")
+    -- ESC closes the window through the game's special-frames list (listed once, even after a
+    -- rebuild). Capturing the keyboard instead needs SetPropagateKeyboardInput, which is blocked
+    -- in combat and could swallow keys.
+    local listed = false
+    for _, name in ipairs(UISpecialFrames) do
+        if name == "PlateSCTConfigFrame" then listed = true break end
+    end
+    if not listed then tinsert(UISpecialFrames, "PlateSCTConfigFrame") end
     W.Backdrop(frame, "window")
     frame.controls, frame.searchIndex, frame.refreshers = {}, {}, {}
-    frame.views, frame.pages, frame.navButtons = {}, {}, {}
-    frame.utilityButtons = {}
-    frame.motionGroups, frame.motionTargets, frame.tabButtons = {}, {}, {}
+    frame.views, frame.pages, frame.entries, frame.navButtons = {}, {}, {}, {}
+    frame.utilityButtons, frame.tabs = {}, {}
+    frame.motionGroups, frame.motionTargets = {}, {}
     function frame:RegisterControl(control, meta)
         self.controls[#self.controls + 1] = control
         meta.control = control
@@ -605,187 +622,384 @@ local function BuildConfigFrame()
         if self.previewPane then self:RefreshPreview() end
     end
     frame.UpdateDependentStates = frame.Refresh
-    -- Header: identity on the left, layout switch and close on the right.
-    local titleBar = CreateFrame("Frame", nil, frame)
-    titleBar:SetPoint("TOPLEFT", 1, -1); titleBar:SetPoint("TOPRIGHT", -1, -1); titleBar:SetHeight(HEADER_HEIGHT)
-    titleBar:EnableMouse(true)
+
+    local search
     -- Move from mouse down/up: dragging a child shifts the parent cursor offset.
-    titleBar:SetScript("OnMouseDown", function(_, button) if button == "LeftButton" then frame:StartMoving(true) end end)
-    titleBar:SetScript("OnMouseUp", function() frame:StopMovingOrSizing(); frame:SetUserPlaced(false) end)
-    local headerLine = W.Line(titleBar, C.line)
-    headerLine:SetHeight(1)
-    headerLine:SetPoint("BOTTOMLEFT"); headerLine:SetPoint("BOTTOMRIGHT")
-    local logo = titleBar:CreateTexture(nil, "ARTWORK")
+    local function Draggable(region)
+        region:EnableMouse(true)
+        region:SetScript("OnMouseDown", function(_, button)
+            frame:DismissTransient()
+            if search then search:ClearFocus() end
+            if button == "LeftButton" then frame:StartMoving(true) end
+        end)
+        region:SetScript("OnMouseUp", function() frame:StopMovingOrSizing(); frame:SetUserPlaced(false) end)
+    end
+
+    local function Rule(parent, from, to, y)
+        local line = W.Line(parent, C.line, "ARTWORK")
+        line:SetHeight(1)
+        line:SetPoint(from, 0, y or 0)
+        line:SetPoint(to, 0, y or 0)
+        return line
+    end
+
+    -- Sidebar: the addon's name, search, the pages, and the quieter pages pinned to the bottom.
+    local sidebar = CreateFrame("Frame", nil, frame)
+    sidebar:SetWidth(SIDEBAR_WIDTH)
+    sidebar:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+    sidebar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 1, 1)
+    W.Paint(sidebar, C.sidebar, 9, nil, "23")   -- rounded where it meets the window's corners
+    Draggable(sidebar)
+    local sidebarLine = W.Line(sidebar, C.line, "ARTWORK")
+    sidebarLine:SetWidth(1)
+    sidebarLine:SetPoint("TOPRIGHT"); sidebarLine:SetPoint("BOTTOMRIGHT")
+    local logo = sidebar:CreateTexture(nil, "ARTWORK")
     logo:SetTexture("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\psct-logo-mini.png")
-    logo:SetSize(32, 32); logo:SetPoint("LEFT", 20, 0)
-    local name = W.Text(titleBar, "PlateSCT", 64, -15, 200, nil, C.bright)
-    W.SetFont(name, "semibold", 15)
+    logo:SetSize(36, 36); logo:SetPoint("TOPLEFT", 20, -26)
+    local name = W.Text(sidebar, "PlateSCT", 66, -26, SIDEBAR_WIDTH - 80, nil, C.bright)
+    W.SetFont(name, "display", 18)
+    name:SetWordWrap(false)
     local version = Version()
-    frame.apiLabel = W.Text(titleBar, (version ~= "" and (version .. "  ·  ") or "") .. FlavorLabel(), 64, -34, 360, nil, C.muted)
-    frame.apiLabel:SetWordWrap(false)
+    local versionLabel = W.SetSmall(W.Text(sidebar, version ~= "" and ("v" .. version) or "", 66, -48,
+        SIDEBAR_WIDTH - 80, nil, C.dim))
+    versionLabel:SetWordWrap(false)
+    -- The API name may take a second line in longer translations.
+    frame.apiLabel = W.SetSmall(W.Text(sidebar, FlavorLabel(), 20, -78, SIDEBAR_WIDTH - 36, nil, C.dim))
+    if frame.apiLabel.SetMaxLines then frame.apiLabel:SetMaxLines(2) end
+    -- These two run on with the lines under the tabs and over the footer.
+    Rule(sidebar, "TOPLEFT", "TOPRIGHT", -(HEADER_HEIGHT + TABS_HEIGHT - 1))
+    Rule(sidebar, "BOTTOMLEFT", "BOTTOMRIGHT", FOOTER_HEIGHT - 1)
+    local hint = W.SetSmall(W.Text(sidebar, L["/platesct  ·  ESC to close"], 0, 0, SIDEBAR_WIDTH - 28, nil, C.dim))
+    hint:ClearAllPoints()
+    hint:SetPoint("LEFT", sidebar, "BOTTOMLEFT", 20, FOOTER_HEIGHT / 2)
+    hint:SetWordWrap(false)
+    local divider = W.Line(sidebar, C.line)
+    divider:SetHeight(1)
+    local dividerY = FOOTER_HEIGHT + 8 + #BD.OptionsUtilities * UTILITY_HEIGHT + 6
+    divider:SetPoint("BOTTOMLEFT", 16, dividerY); divider:SetPoint("BOTTOMRIGHT", -16, dividerY)
+
+    search = W.EditBox(sidebar, SIDEBAR_WIDTH - 32, 34)
+    search:SetPoint("TOPLEFT", 16, -SEARCH_TOP)
+    search:SetTextInsets(32, 10, 0, 0)
+    W.SetFont(search, "regular", 13)
+    local searchIcon = W.Icon(search, "Search", 15, C.dim, "OVERLAY")
+    searchIcon:SetPoint("LEFT", 10, 0)
+    local placeholder = W.Text(search, L["Find a setting"], 0, 0, SIDEBAR_WIDTH - 78, nil, C.dim)
+    placeholder:ClearAllPoints()
+    placeholder:SetPoint("LEFT", 32, 0)
+    placeholder:SetWordWrap(false)
+    search.placeholder = placeholder
+    frame.searchBox = search
+
+    local main = CreateFrame("Frame", nil, frame)
+    main:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 0, 0)
+    main:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
+
+    -- Header: the page's title and subtitle over a warm glow; the layout switch and close on the right.
+    local header = CreateFrame("Frame", nil, main)
+    header:SetPoint("TOPLEFT"); header:SetPoint("TOPRIGHT")
+    header:SetHeight(HEADER_HEIGHT)
+    Draggable(header)
+    local glow = W.Fade(header, C.glow, C.clear, "BACKGROUND")
+    glow:SetAllPoints(header)
     local close = W.CloseButton(frame, function() frame:Hide() end)
-    close:SetPoint("TOPRIGHT", -16, -16)
-    close:SetFrameLevel(titleBar:GetFrameLevel() + 5)
+    close:SetPoint("TOPRIGHT", -14, -14)
+    close:SetFrameLevel(header:GetFrameLevel() + 5)
     W.Tooltip(close, L["Close"])
     -- Segmented layout switch; the same choice as the General page cards.
-    local layoutBadge = CreateFrame("Frame", nil, titleBar)
-    layoutBadge:SetHeight(36)
-    layoutBadge:SetPoint("RIGHT", close, "LEFT", -12, 0)
-    W.Paint(layoutBadge, C.field, 9)
+    local layoutBadge = CreateFrame("Frame", nil, header)
+    layoutBadge:SetHeight(32)
+    layoutBadge:SetPoint("RIGHT", close, "LEFT", -10, 0)
+    W.Paint(layoutBadge, C.window, 8, C.line)
     frame.layoutBadge, frame.layoutButtons = layoutBadge, {}
     for _, mode in ipairs({ { "nameplates", "Nameplates" }, { "screen", "Screen" } }) do
         local id = mode[1]
-        local segment = W.Button(layoutBadge, L[mode[2]], 100, 30, function()
+        local segment = W.Button(layoutBadge, L[mode[2]], 100, 26, function()
             if BD.db.displayMode == id then return end
             BD.db.displayMode = id
             BD:RefreshScreenAreas()
             frame:Refresh()
         end, "segment")
-        segment.optionsRadius = 7
+        segment.optionsRadius = 6
         frame.layoutButtons[id] = segment
     end
-    frame.layoutCaption = W.Text(titleBar, L["Active layout"], 0, 0, nil, nil, C.muted)
+    frame.layoutCaption = W.SetSmall(W.Text(header, L["Active layout"], 0, 0, nil, nil, C.muted))
     frame.layoutCaption:ClearAllPoints()
     frame.layoutCaption:SetPoint("RIGHT", layoutBadge, "LEFT", -10, 0)
     frame.layoutCaption:SetWordWrap(false)
-    -- Text widths are only reliable once the bundled fonts have loaded, so size the header
-    -- controls again whenever the window opens.
-    frame.chromeTexts = { name, frame.apiLabel, frame.layoutCaption }
+    frame.pageTitle = W.Text(header, "", PAGE_PAD, -20, nil, nil, C.bright)
+    W.SetFont(frame.pageTitle, "display", 22)
+    frame.pageTitle:SetWordWrap(false)
+    -- The subtitle may wrap onto a second line: translations run longer than the English text.
+    frame.subtitle = W.Text(header, "", PAGE_PAD, -52, nil, nil, C.muted)
+    W.SetFont(frame.subtitle, "regular", 13)
+    frame.subtitle:SetPoint("TOPRIGHT", header, "TOPRIGHT", -24, -52)
+
+    -- The gold rim along the window's top, brightest in the middle.
+    local rim = CreateFrame("Frame", nil, frame)
+    rim:SetAllPoints(frame)
+    rim:SetFrameLevel(frame:GetFrameLevel() + 40)
+    local rimLeft = W.Fade(rim, C.clear, C.rim, "OVERLAY")
+    rimLeft:SetHeight(1)
+    rimLeft:SetPoint("TOPLEFT", rim, "TOPLEFT", 10, 0)
+    rimLeft:SetPoint("TOPRIGHT", rim, "TOP", 0, 0)
+    local rimRight = W.Fade(rim, C.rim, C.clear, "OVERLAY")
+    rimRight:SetHeight(1)
+    rimRight:SetPoint("TOPLEFT", rim, "TOP", 0, 0)
+    rimRight:SetPoint("TOPRIGHT", rim, "TOPRIGHT", -10, 0)
+
+    -- The band under the header: a tab per section of the page; the filter and the preview
+    -- switch at its right end.
+    local band = CreateFrame("Frame", nil, main)
+    band:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, 0)
+    band:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, 0)
+    band:SetHeight(TABS_HEIGHT)
+    Rule(band, "BOTTOMLEFT", "BOTTOMRIGHT")
+
+    local previewSwitch = W.Switch(band)
+    previewSwitch:SetPoint("RIGHT", band, "RIGHT", -24, 0)
+    previewSwitch:SetScript("OnClick", function(self)
+        self.animateNext = true
+        BD.db.showOptionsPreview = self:GetChecked() and true or false
+        frame:Refresh()
+    end)
+    local previewLabel = W.Text(band, L["Preview"], 0, 0, nil, nil, C.muted)
+    W.SetFont(previewLabel, "medium", 13)
+    previewLabel:ClearAllPoints()
+    previewLabel:SetPoint("RIGHT", previewSwitch, "LEFT", -8, 0)
+    previewLabel:SetWordWrap(false)
+    W.Tooltip(previewSwitch, L["Show sample hits, crits, and misses inside this window."])
+    frame.previewSwitch = previewSwitch
+
+    local filter = CreateFrame("Frame", nil, band)
+    filter:SetHeight(28)
+    filter:SetPoint("RIGHT", previewLabel, "LEFT", -18, 0)
+    W.Paint(filter, C.window, 8, C.line)
+    local function FilterButton(label, filterName, tip)
+        local button = W.Button(filter, label, 60, 22, function() frame:SetFilter(filterName) end, "segment")
+        button.optionsRadius = 6
+        W.Tooltip(button, tip)
+        return button
+    end
+    local showAll = FilterButton(L["All"], "all")
+    showAll:SetPoint("LEFT", filter, "LEFT", 3, 0)
+    local showChanged = FilterButton(L["Changed"], "changed", L["Show only the settings that differ from the defaults."])
+    showChanged:SetPoint("LEFT", showAll, "RIGHT", 2, 0)
+    frame.filterButtons = { all = showAll, changed = showChanged }
+
+    -- Footer: the in-game test on the left, reset everything on the right.
+    local footer = CreateFrame("Frame", nil, main)
+    footer:SetPoint("BOTTOMLEFT"); footer:SetPoint("BOTTOMRIGHT")
+    footer:SetHeight(FOOTER_HEIGHT)
+    W.Paint(footer, C.drawer, 9, nil, "124")
+    Rule(footer, "TOPLEFT", "TOPRIGHT")
+    -- Screen layout opens the live area preview and its placement handles.
+    local targetTest = W.IconButton(footer, L["Test on Target"], "Combat", function()
+        frame:DismissTransient()
+        if BD.Layout.IsScreen() then BD.OptionsAreas.Unlock() else BD:ShowTestNumbers() end
+    end)
+    targetTest:SetPoint("LEFT", footer, "LEFT", PAGE_PAD, 0)
+    W.Tooltip(targetTest, function()
+        return BD.Layout.IsScreen() and L["Drag an area to move it. Drag its corner to resize it."]
+            or L["Target an enemy, then spawn sample numbers on its nameplate."]
+    end)
+    frame.targetTest = targetTest
+    frame.refreshers[#frame.refreshers + 1] = function()
+        local screen = BD.Layout.IsScreen()
+        targetTest:SetText(screen and L["Show scroll area"] or L["Test on Target"])
+        W.SetIcon(targetTest.optionsIcon, screen and "Placement" or "Combat")
+        targetTest:Fit()
+    end
+    local resetAll = W.IconButton(footer, L["Reset Defaults"], "Reset", function()
+        frame:DismissTransient()
+        frame:ConfirmReset()
+    end)
+    resetAll:SetPoint("RIGHT", footer, "RIGHT", -PAGE_PAD, 0)
+    W.Tooltip(resetAll, L["Restore every PlateSCT setting to its default."])
+
+    frame.pageArea = CreateFrame("Frame", nil, main)
+    frame.pageArea:SetClipsChildren(true)
+
+    -- Text widths are only reliable once the bundled fonts have loaded, so size the chrome
+    -- again whenever the window opens.
+    frame.chromeTexts = { name, versionLabel, frame.apiLabel, frame.layoutCaption, hint, frame.subtitle,
+        frame.pageTitle, previewLabel, placeholder }
+    function frame:LayoutHeader()
+        local reserve = 14 + 32 + 10 + layoutBadge:GetWidth() + 10 + W.TextWidth(self.layoutCaption) + 16
+        self.pageTitle:SetWidth(math.max(80, header:GetWidth() - PAGE_PAD - reserve))
+    end
     function frame:SizeChrome()
         for _, text in ipairs(self.chromeTexts) do W.RefreshText(text) end
         local x = 3
         for _, id in ipairs({ "nameplates", "screen" }) do
             local segment = self.layoutButtons[id]
             W.RefreshText(segment:GetFontString())
-            local width = math.ceil(segment:GetFontString():GetStringWidth() + 28)
-            segment:SetWidth(width)
+            local width = W.FitButton(segment, 24)
             segment:ClearAllPoints()
-            segment:SetPoint("LEFT", self.layoutBadge, "LEFT", x, 0)
+            segment:SetPoint("LEFT", layoutBadge, "LEFT", x, 0)
             x = x + width + 2
         end
-        self.layoutBadge:SetWidth(x + 1)
-        if self.targetTest then
-            W.RefreshText(self.targetTest:GetFontString())
-            self.targetTest:SetWidth(math.ceil(self.targetTest:GetFontString():GetStringWidth() + 32))
+        layoutBadge:SetWidth(x + 1)
+        for _, button in ipairs({ targetTest, resetAll, showAll, showChanged }) do W.RefreshText(button:GetFontString()) end
+        targetTest:Fit(); resetAll:Fit()
+        for _, tab in ipairs(self.tabs) do W.RefreshText(tab:GetFontString()) end
+        self:LayoutHeader()
+        self:LayoutTabs()
+    end
+
+    -- The scrolling page fills what is left between the tabs (or the preview) and the footer.
+    function frame:LayoutPages()
+        local nameplates = not BD.Layout.IsScreen()
+        local shown = self.previewPane and self.previewPane:IsShown()
+        previewSwitch:SetShown(nameplates)
+        previewSwitch:SetChecked(BD.db.showOptionsPreview and true or false)
+        previewSwitch:Paint()
+        local top = HEADER_HEIGHT + TABS_HEIGHT + (shown and STAGE_HEIGHT or 0)
+        self.pageArea:ClearAllPoints()
+        self.pageArea:SetPoint("TOPLEFT", main, "TOPLEFT", 0, -top)
+        self.pageArea:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", 0, 0)
+        for _, view in pairs(self.views) do view:UpdateScroll() end
+        self:MarkTab()
+    end
+
+    -- Light the tab of the section in view: the one a tab jumped to until the page moves again,
+    -- else the last section that starts at the top of the view (the last of all at the end).
+    function frame:MarkTab()
+        local view = self.activeView
+        local entry = self.entries[session.page]
+        if not view or not entry then return end
+        local sections = entry.layout.sections
+        local position, maximum = view.scroll:GetVerticalScroll(), view:MaxScroll()
+        local active = 1
+        if self.jumped and math.abs(position - self.jumped.position) < 1 then
+            active = self.jumped.index
+        else
+            self.jumped = nil
+            for index, section in ipairs(sections) do
+                if section.top - JUMP_ABOVE - 8 <= position then active = index end
+            end
+            if maximum > 0 and position >= maximum - 1 then active = #sections end
         end
-        if self.previewToggle then
-            W.RefreshText(self.previewToggle:GetFontString())
-            self.previewToggle:SetWidth(self.previewToggle:GetFontString():GetStringWidth() + 50)
+        for index, tab in ipairs(self.tabs) do W.SetSelected(tab, index == active) end
+    end
+
+    function frame:JumpTo(index)
+        local view = self.activeView
+        local entry = self.entries[session.page]
+        local section = view and entry and entry.layout.sections[index]
+        if not section then return end
+        self:DismissTransient()
+        local position = math.max(0, math.min(view:MaxScroll(), section.top - JUMP_ABOVE))
+        self.jumped = { index = index, position = position }
+        view:SetScroll(position)
+        self:MarkTab()
+    end
+
+    -- The `index`th section tab, made on first use, named and sized for `title`.
+    function frame:Tab(index, title)
+        local tab = self.tabs[index]
+        if not tab then
+            tab = W.TabButton(band, TABS_HEIGHT, function() frame:JumpTo(index) end)
+            self.tabs[index] = tab
         end
-        for _, button in pairs(self.cachedTabs or {}) do
-            W.RefreshText(button:GetFontString())
-            button:SetWidth(math.ceil(button:GetFontString():GetStringWidth() + 32))
+        tab:SetText(title)
+        W.FitButton(tab, 20)
+        return tab
+    end
+
+    -- The filter's size, then as many section tabs as fit before it (a narrow window or long
+    -- translations leave the last ones out; the page still scrolls to them). Where not even the
+    -- first fits, the preview switch goes without its word (its tooltip still names it).
+    function frame:LayoutTabs()
+        local filterWidth = W.FitButton(showAll, 22, 40) + W.FitButton(showChanged, 22, 60) + 8
+        filter:SetWidth(filterWidth)
+        local entry = self.entries[session.page]
+        local sections = entry and entry.layout.sections or {}
+        local nameplates = not BD.Layout.IsScreen()
+        local labelWidth = W.TextWidth(previewLabel)
+        local switchRoom = nameplates and (40 + 8 + labelWidth + 18) or 0
+        local room = band:GetWidth() - (24 + switchRoom + filterWidth) - 12
+        local first = sections[1] and self:Tab(1, sections[1].title)
+        local worded = nameplates and (not first or PAGE_PAD - 10 + first:GetWidth() <= room)
+        previewLabel:SetShown(worded and true or false)
+        filter:ClearAllPoints()
+        if not nameplates then
+            filter:SetPoint("RIGHT", band, "RIGHT", -24, 0)
+        elseif worded then
+            filter:SetPoint("RIGHT", previewLabel, "LEFT", -18, 0)
+        else
+            filter:SetPoint("RIGHT", previewSwitch, "LEFT", -18, 0)
+            room = room + labelWidth + 8
+        end
+        local x, full = PAGE_PAD - 10, false
+        for index, section in ipairs(sections) do
+            local tab = self:Tab(index, section.title)
+            local width = tab:GetWidth()
+            full = full or x + width > room
+            tab:SetShown(not full)
+            tab:ClearAllPoints()
+            tab:SetPoint("BOTTOMLEFT", band, "BOTTOMLEFT", x, 0)
+            x = x + width + 2
+        end
+        for index = #sections + 1, #self.tabs do self.tabs[index]:Hide() end
+        self:MarkTab()
+    end
+
+    -- The sidebar's counts of changed settings and the filter's (each layout counted on its last
+    -- reflow). Returns true when the filter's label changed width.
+    function frame:UpdateCounts()
+        local here = 0
+        for id, entry in pairs(self.entries) do
+            local count = entry.layout.changedCount or 0
+            local button = self.navButtons[id] or self.utilityButtons[id]
+            if button then button.count:SetText(count > 0 and tostring(count) or "") end
+            if id == session.page then here = count end
+        end
+        local label = here > 0 and (L["Changed"] .. "  " .. here) or L["Changed"]
+        if showChanged:GetText() ~= label then
+            showChanged:SetText(label)
+            return true
         end
     end
 
-    -- Sidebar: search, pages, then quiet utilities pinned to the bottom.
-    local sidebar = CreateFrame("Frame", nil, frame)
-    sidebar:SetWidth(SIDEBAR_WIDTH)
-    sidebar:SetPoint("TOPLEFT", titleBar, "BOTTOMLEFT", 0, 0)
-    sidebar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 1, 1)
-    W.Paint(sidebar, C.sidebar, 9, nil, "123")
-    local sidebarLine = W.Line(sidebar, C.line)
-    sidebarLine:SetWidth(1)
-    sidebarLine:SetPoint("TOPRIGHT"); sidebarLine:SetPoint("BOTTOMRIGHT")
-    local content = CreateFrame("Frame", nil, frame)
-    content:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 0, 0); content:SetPoint("BOTTOMRIGHT", -1, 1)
-    frame.pageTitle = W.Text(content, "", 32, -24, 560, nil, C.bright)
-    W.SetFont(frame.pageTitle, "display", 22)
-    frame.pageTitle:SetWordWrap(false)
-    frame.subtitle = W.Text(content, "", 32, -52, 560, nil, C.muted)
-    frame.tabBar = CreateFrame("Frame", nil, content)
-    frame.tabBar:SetPoint("TOPLEFT", 32, -96); frame.tabBar:SetHeight(36)
-    W.Paint(frame.tabBar, C.field, 9)
-    frame.pageArea = CreateFrame("Frame", nil, content)
-    frame.pageArea:SetClipsChildren(true)
-    local previewBar = CreateFrame("Frame", nil, content)
-    previewBar:SetHeight(BAR_HEIGHT)
-    local barLine = W.Line(previewBar, C.line)
-    barLine:SetHeight(1)
-    barLine:SetPoint("TOPLEFT"); barLine:SetPoint("TOPRIGHT")
-    frame.previewBar = previewBar
-    frame.previewToggle = W.NavButton(previewBar, L["Show preview"], "ChevronUp", 140, 30, function()
-        BD.db.showOptionsPreview = not BD.db.showOptionsPreview
-        frame:Refresh()
-    end, "ghost")
-    frame.previewToggle:SetPoint("LEFT", 12, 0)
-    W.Tooltip(frame.previewToggle, L["Show sample hits, crits, and misses inside this window."])
-    -- A quiet secondary button: the preview bar is a utility strip, not a call to action.
-    local targetTest = W.Button(previewBar, L["Test on Target"], 140, 30, function()
-        if BD.Layout.IsScreen() then BD.OptionsAreas.Unlock() else BD:ShowTestNumbers() end
-    end, "flat")
-    targetTest:GetFontString():SetJustifyH("CENTER")
-    targetTest:SetPoint("RIGHT", -16, 0)
-    W.Tooltip(targetTest, function()
-        return BD.Layout.IsScreen() and L["Drag an area to move it. Drag its corner to resize it."]
-            or L["Target an enemy, then spawn sample numbers on its nameplate."]
-    end)
-    frame.targetTest = targetTest
-    -- Screen layout opens the live area preview and its placement handles.
-    frame.refreshers[#frame.refreshers + 1] = function()
-        targetTest:SetText(BD.Layout.IsScreen() and L["Show scroll area"] or L["Test on Target"])
-        targetTest:SetWidth(math.ceil(targetTest:GetFontString():GetStringWidth() + 32))
+    -- Lay the open page out for the filter. The settings listed under "Changed" are the ones that
+    -- differ now: a row stays while it is being edited, even once it is back at its default.
+    local function ApplyFilter(self)
+        local entry = self.entries[session.page]
+        local _, changed = entry.layout:UpdateMarks()
+        entry.layout:SetKeep(session.filter == "changed" and changed or nil)
+        entry.layout:Reflow()
+        for filterName, button in pairs(self.filterButtons) do W.SetSelected(button, filterName == session.filter) end
+        self.jumped = nil
+        entry.view:UpdateScroll()
+        entry.view:SetScroll(session.filter == "all" and session.scroll[entry.view.key] or 0)
     end
-    local hint = W.Text(sidebar, L["/platesct  ·  ESC to close"], 0, 0, 176, nil, C.dim)
-    hint:ClearAllPoints()
-    hint:SetPoint("BOTTOMLEFT", 22, 14)
-    hint:SetWordWrap(false)
-    frame.chromeTexts[#frame.chromeTexts + 1] = hint
-    frame.chromeTexts[#frame.chromeTexts + 1] = frame.subtitle
-    frame.chromeTexts[#frame.chromeTexts + 1] = frame.pageTitle
-    local divider = W.Line(sidebar, C.line)
-    divider:SetHeight(1)
-    divider:SetPoint("BOTTOMLEFT", 16, 176); divider:SetPoint("BOTTOMRIGHT", -16, 176)
 
-    local search = W.EditBox(sidebar, SIDEBAR_WIDTH - 24, 34)
-    search:SetPoint("TOPLEFT", 12, -16)
-    search:SetTextInsets(32, 10, 0, 0)
-    W.SetFont(search, "regular", 13)
-    local searchIcon = W.Icon(search, "Search", 15, C.dim, "OVERLAY")
-    searchIcon:SetPoint("LEFT", 10, 0)
-    local placeholder = W.Text(search, L["Find a setting"], 0, 0, SIDEBAR_WIDTH - 70, nil, C.dim)
-    placeholder:ClearAllPoints()
-    placeholder:SetPoint("LEFT", 32, 0)
-    placeholder:SetWordWrap(false)
-    search.placeholder = placeholder
-    frame.searchBox = search
-    local results = CreateFrame("Frame", nil, frame)
-    results:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 8, -16); results:SetSize(420, 1)
-    results:SetFrameLevel(frame:GetFrameLevel() + 40); results:EnableMouse(true)
-    W.Backdrop(results, "menu"); results:Hide()
-    local resultView = CreateScrollView(results, frame)
-    resultView:ClearAllPoints(); resultView:SetPoint("TOPLEFT", 6, -6); resultView:SetPoint("BOTTOMRIGHT", -6, 6)
-    resultView:Show()
-    frame.searchResults, frame.resultButtons, frame.searchMatches = results, {}, {}
-    frame.searchSelection = 1
-
-    local function SaveScroll()
-        if frame.activeView then session.scroll[frame.activeView.key] = frame.activeView.scroll:GetVerticalScroll() end
+    -- Remember where the full page was scrolled to before it changes.
+    local function KeepScroll(self)
+        if self.activeView and self.shownFilter == "all" then
+            session.scroll[self.activeView.key] = self.activeView.scroll:GetVerticalScroll()
+        end
     end
-    function frame:SelectPage(pageId, tabId, immediate)
+
+    function frame:SetFilter(filterName)
+        self:DismissTransient()
+        KeepScroll(self)
+        session.filter = filterName
+        ApplyFilter(self)
+        self.shownFilter = filterName
+        self:UpdateCounts()
+        self:LayoutTabs()
+    end
+
+    function frame:SelectPage(pageId, _, immediate)
         local page = self.pages[pageId]
         if not page or (page.visible and not page.visible()) then pageId, page = "general", self.pages.general end
-        if not page then return end
-        local previous, previousPage = self.activeView, session.page
-        self:DismissTransient(); SaveScroll(); StopMotion(self)
-        for _, button in ipairs(self.tabButtons) do button:Hide() end
-        self.tabButtons = {}
-        local tabs = page.tabs or { { id = "main" } }
-        tabId = tabId or session.tabs[pageId] or tabs[1].id
-        local view = self.views[pageId .. ":" .. tabId] or self.views[pageId .. ":" .. tabs[1].id]
-        tabId = view.tab
-        local ox, oy = 0, -28
-        if previous and previous ~= view and previousPage == pageId and page.tabs then
-            local oldIndex, newIndex
-            for index, tab in ipairs(page.tabs) do
-                if tab.id == previous.tab then oldIndex = index end
-                if tab.id == view.tab then newIndex = index end
-            end
-            if oldIndex and newIndex and oldIndex ~= newIndex then
-                ox, oy = (newIndex > oldIndex and 48 or -48), 0
-            end
-        end
-        session.page, session.tabs[pageId] = pageId, tabId
+        local entry = page and self.entries[pageId]
+        if not entry then return end
+        local previous, view = self.activeView, entry.view
+        self:DismissTransient(); KeepScroll(self); StopMotion(self)
+        session.page = pageId
         local animate = not immediate and BD.db.settingsAnimations
         local departing = animate and previous and previous ~= view
         for _, other in pairs(self.views) do
@@ -794,81 +1008,66 @@ local function BuildConfigFrame()
         if departing then
             previous:SetFrameLevel(self.pageArea:GetFrameLevel() + 1)
             view:SetFrameLevel(self.pageArea:GetFrameLevel() + 2)
-            Dismiss(previous, -ox * 0.7, -oy * 0.7)
+            Dismiss(previous, 0, 19.6)
         end
         self.activeView = view
         self.pageTitle:SetText(PageLabel(page)); self.subtitle:SetText(L[page.subtitleKey or ""])
-        local tabY = 52 + math.max(17, self.subtitle:GetStringHeight()) + 16
-        self.tabBar:ClearAllPoints()
-        self.tabBar:SetPoint("TOPLEFT", 32, -tabY)
-        self.tabBar:SetShown(page.tabs ~= nil)
-        self.pageContentTop = page.tabs and (tabY + 36 + 20) or tabY
         for id, button in pairs(self.navButtons) do W.SetSelected(button, id == pageId) end
         for id, button in pairs(self.utilityButtons) do W.SetSelected(button, id == pageId) end
-        if page.tabs then
-            local x = 3
-            for _, tab in ipairs(tabs) do
-                local tabKey = pageId .. ":" .. tab.id
-                local button = self.cachedTabs[tabKey]
-                if not button then
-                    local id = tab.id
-                    button = W.Button(self.tabBar, L[tab.labelKey], 120, 30, function() self:SelectPage(pageId, id) end, "segment")
-                    button.optionsRadius = 7
-                    button:SetWidth(math.ceil(button:GetFontString():GetStringWidth() + 32))
-                    self.cachedTabs[tabKey] = button
-                end
-                button:ClearAllPoints()
-                button:SetPoint("LEFT", self.tabBar, "LEFT", x, 0)
-                x = x + button:GetWidth() + 2
-                W.SetSelected(button, tab.id == tabId)
-                button:Show(); self.tabButtons[#self.tabButtons + 1] = button
-            end
-            self.tabBar:SetWidth(x + 1)
-        end
+        ApplyFilter(self)
+        self.shownFilter = session.filter
+        self:UpdateCounts()
+        self:LayoutTabs()
         if self.previewPane then self.previewPane:UpdateLayout() end
-        view:SetScroll(session.scroll[view.key] or 0)
-        if animate then Reveal(self, view, ox, oy) end
+        if animate then Reveal(self, view) end
         if self.previewPane then self:RefreshPreview() end
     end
-    frame.cachedTabs = {}
-    local NAV_TOP, NAV_STEP, NAV_HEIGHT = 62, 38, 36
-    local UTILITY_STEP, UTILITY_HEIGHT = 32, 30
+
+    -- A page was laid out again for a new width.
+    function frame:LayoutChanged(layout)
+        local entry = self.entries[session.page]
+        if entry and entry.layout == layout then
+            entry.view:UpdateScroll()
+            self:LayoutTabs()
+        end
+    end
+
+    -- Pages and their sidebar entries.
     local definitions = {}
     for _, page in ipairs(BD.OptionsPages) do definitions[#definitions + 1] = page end
     for _, page in ipairs(BD.OptionsUtilities) do definitions[#definitions + 1] = page end
-    local utilityCount = #BD.OptionsUtilities + 1
     for index, page in ipairs(definitions) do
         if not page.supported or page.supported() then
             frame.pages[page.id] = page
             local id = page.id
-            local utility = index > #BD.OptionsPages
-            local width = SIDEBAR_WIDTH - 24
             local button
-            if utility then
+            if index > #BD.OptionsPages then
                 local slot = index - #BD.OptionsPages
-                button = W.NavButton(sidebar, PageLabel(page), PAGE_ICONS[id] or "Help", width, UTILITY_HEIGHT,
+                button = W.NavButton(sidebar, PageLabel(page), PAGE_ICONS[id] or "Help", SIDEBAR_WIDTH - 1, UTILITY_HEIGHT,
                     function() frame:SelectPage(id) end, "utility")
-                button:SetPoint("BOTTOMLEFT", 12, 38 + (utilityCount - slot) * UTILITY_STEP)
+                button:SetPoint("BOTTOMLEFT", 0, FOOTER_HEIGHT + 8 + (#BD.OptionsUtilities - slot) * UTILITY_HEIGHT)
                 frame.utilityButtons[id] = button
             else
-                button = W.NavButton(sidebar, PageLabel(page), PAGE_ICONS[id] or "General", width, NAV_HEIGHT,
+                button = W.NavButton(sidebar, PageLabel(page), PAGE_ICONS[id] or "General", SIDEBAR_WIDTH - 1, NAV_HEIGHT,
                     function() frame:SelectPage(id) end, "nav")
-                button:SetPoint("TOPLEFT", 12, -NAV_TOP - (index - 1) * NAV_STEP)
+                button:SetPoint("TOPLEFT", 0, -NAV_TOP - (index - 1) * NAV_HEIGHT)
                 frame.navButtons[id] = button
             end
-            local tabs = page.tabs or { { id = "main" } }
-            for _, tab in ipairs(tabs) do
-                local view = CreateScrollView(frame.pageArea, frame)
-                view.key, view.tab = id .. ":" .. tab.id, tab.id
-                frame.views[view.key] = view
-                page.build(view.child, frame, tab.id)
+            W.Tooltip(button, function()
+                local entry = frame.entries[id]
+                local count = entry and entry.layout.changedCount or 0
+                if count > 0 then return string.format(L["Settings changed from the default: %d"], count) end
+            end)
+            local view = CreateScrollView(frame.pageArea, frame)
+            view.key, view.tab = id .. ":main", "main"
+            frame.views[view.key] = view
+            page.build(view.child, frame, "main")
+            frame.entries[id] = { page = page, view = view, layout = view.child.optionsLayout }
+            view.OnScroll = function()
+                if frame.activeView == view then frame:MarkTab() end
             end
         end
     end
-    frame.utilityButtons.resetDefaults = W.NavButton(sidebar, L["Reset Defaults"], "Reset", SIDEBAR_WIDTH - 24,
-        UTILITY_HEIGHT, function() frame:ConfirmReset() end, "utility")
-    frame.utilityButtons.resetDefaults:SetPoint("BOTTOMLEFT", 12, 38)
-    W.Tooltip(frame.utilityButtons.resetDefaults, L["Restore every PlateSCT setting to its default."])
     frame.refreshers[#frame.refreshers + 1] = function()
         local index = 0
         for _, page in ipairs(BD.OptionsPages) do
@@ -879,7 +1078,7 @@ local function BuildConfigFrame()
                 button:SetText(PageLabel(page))
                 if visible then
                     button:ClearAllPoints()
-                    button:SetPoint("TOPLEFT", 12, -NAV_TOP - index * NAV_STEP)
+                    button:SetPoint("TOPLEFT", 0, -NAV_TOP - index * NAV_HEIGHT)
                     index = index + 1
                 end
             end
@@ -892,13 +1091,36 @@ local function BuildConfigFrame()
         page = frame.pages[session.page]
         frame.pageTitle:SetText(PageLabel(page))
     end
-    frame.previewPane = CreatePreview(frame, content, previewBar)
-    frame.previewPane:UpdateLayout()
+    -- Every change moves the changed marks (each layout's reflow), the counts and the tabs.
+    frame.refreshers[#frame.refreshers + 1] = function()
+        frame:UpdateCounts()
+        local entry = frame.entries[session.page]
+        if entry then entry.view:UpdateScroll() end
+        frame:LayoutTabs()
+    end
+    frame.previewPane = CreatePreview(frame, main, band)
+    main:SetScript("OnSizeChanged", function()
+        frame:LayoutHeader()
+        frame:LayoutTabs()
+    end)
+
+    -- Search: results open beside the sidebar; choosing one shows its setting on the full page.
+    local results = CreateFrame("Frame", nil, frame)
+    results:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 8, -SEARCH_TOP); results:SetSize(420, 1)
+    results:SetFrameLevel(frame:GetFrameLevel() + 60); results:EnableMouse(true)
+    W.Backdrop(results, "menu"); results:Hide()
+    local resultView = CreateScrollView(results, frame)
+    resultView:ClearAllPoints(); resultView:SetPoint("TOPLEFT", 6, -6); resultView:SetPoint("BOTTOMRIGHT", -6, 6)
+    resultView:Show()
+    frame.searchResults, frame.resultButtons, frame.searchMatches = results, {}, {}
+    frame.searchSelection = 1
 
     function frame:ChooseSearchResult(index)
         local meta = self.searchMatches[index]
         if not meta then return end
-        self:SelectPage(meta.page, meta.tab, true)
+        -- The setting may be one the Changed filter leaves out.
+        if session.filter ~= "all" then session.filter = "all" end
+        self:SelectPage(meta.page, nil, true)
         local row = meta.control.row or meta.control
         search:SetText(""); search:ClearFocus()
         self.activeView:SetScroll(math.max(0, -(meta.y or 0) - 14))
@@ -995,17 +1217,19 @@ local function BuildConfigFrame()
         UpdatePlaceholder()
     end)
     frame:SetScript("OnMouseDown", function() frame:DismissTransient(); search:ClearFocus() end)
+
+    -- Fit the window to the screen. The default size sets the scale on small screens; the saved
+    -- size is restored within what fits, and the last position is kept while the game runs.
     function frame:FitToScreen()
         local availableWidth, availableHeight = UIParent:GetWidth() * 0.94, UIParent:GetHeight() * 0.94
         local scale = math.min(1, availableWidth / WINDOW_WIDTH, availableHeight / WINDOW_HEIGHT)
         self:SetScale(scale)
-        -- Restore the saved size within what fits on screen at this scale.
         local maxWidth = math.max(WINDOW_WIDTH, availableWidth / scale)
         local maxHeight = math.max(WINDOW_HEIGHT, availableHeight / scale)
         ApplyResizeBounds(self, maxWidth, maxHeight)
         local db = BD.db or {}
-        self:SetSize(math.min(maxWidth, math.max(WINDOW_WIDTH, db.settingsWidth or WINDOW_WIDTH)),
-            math.min(maxHeight, math.max(WINDOW_HEIGHT, db.settingsHeight or WINDOW_HEIGHT)))
+        self:SetSize(math.min(maxWidth, math.max(MIN_WIDTH, db.settingsWidth or WINDOW_WIDTH)),
+            math.min(maxHeight, math.max(MIN_HEIGHT, db.settingsHeight or WINDOW_HEIGHT)))
         if session.left and session.top then
             self:ClearAllPoints()
             self:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", session.left / self:GetEffectiveScale(), session.top / self:GetEffectiveScale())
@@ -1021,11 +1245,11 @@ local function BuildConfigFrame()
         self:RegisterEvent("CVAR_UPDATE")
         self:RegisterEvent("PLAYER_ENTERING_WORLD"); self:RegisterEvent("ZONE_CHANGED_NEW_AREA")
         self:FitToScreen(); self:SizeChrome()
-        self:SelectPage(session.page, session.tabs[session.page], true); self:Refresh()
+        self:SelectPage(session.page, nil, true); self:Refresh()
         -- Measure again next frame, after any font loaded during this one.
         C_Timer.After(0, function()
             if not self:IsShown() or self.disposed then return end
-            self:SizeChrome(); self:SelectPage(session.page, session.tabs[session.page], true)
+            self:SizeChrome(); self:Refresh()
         end)
         if BD.db.settingsAnimations then
             if not self.openFade then
@@ -1043,10 +1267,13 @@ local function BuildConfigFrame()
             BD.db.settingsWidth = math.floor(self:GetWidth() + 0.5)
             BD.db.settingsHeight = math.floor(self:GetHeight() + 0.5)
         end
-        self:StopMovingOrSizing(); SaveScroll()
+        self:StopMovingOrSizing()
         if self:GetLeft() and self:GetTop() then
             session.left, session.top = self:GetLeft() * self:GetEffectiveScale(), self:GetTop() * self:GetEffectiveScale()
         end
+        -- The window opens on the whole page, where it was left.
+        KeepScroll(self)
+        session.filter = "all"
         self:DismissTransient(); search:ClearFocus(); StopMotion(self)
         self:UnregisterAllEvents(); BD:ReleaseMotionPreviews()
         BD.OptionsAreas.RefreshPreview()
@@ -1081,7 +1308,7 @@ local function BuildConfigFrame()
     end)
     W.Tooltip(grip, L["Drag to resize. Double-click to restore the default size."])
     frame.resizeGrip = grip
-    frame:FitToScreen(); frame:SelectPage(session.page, session.tabs[session.page], true)
+    frame:FitToScreen(); frame:SelectPage(session.page, nil, true)
     return frame
 end
 

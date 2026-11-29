@@ -54,6 +54,8 @@ Hit combining is off by default. Turn on **Combat → Combine hits → Combine r
 
 The locale preference can follow the game client automatically or select a supported language. Missing translations fall back to English.
 
+Each settings page is a set of section cards; the tabs above the page jump to a section, and settings stand two to a line when the window is wide enough. A gold dot marks a setting that differs from its default: click the dot or right-click the setting to put it back, or use a section's **Reset** button. The sidebar shows how many settings on each page differ, and **Changed** lists only those. The **Preview** switch beside the tabs shows or hides the live preview.
+
 Drag the settings window's bottom-right corner to resize it; double-click the corner to restore the default size.
 
 Settings are stored in the `PlateSCTDB` saved variable. On login, if `PlateSCTDB` is missing and legacy `BetterDamageDB` settings exist, the addon copies those settings once. Existing PlateSCT settings take precedence.

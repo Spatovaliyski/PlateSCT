@@ -8,8 +8,6 @@ local ROUND = MEDIA .. "UI\\Round.png"
 local CONTROL_WIDTH = 220
 local CONTROL_HEIGHT = 32
 local ROW_PAD = 12
-local ROW_MINIMUM = 48
-local REASON_GAP = 8
 
 -- Version A ("Ember") palette: warm near-black surfaces, one gold accent.
 local C = {
@@ -29,12 +27,17 @@ local C = {
     menuHover = { 0.165, 0.141, 0.106, 1 },
     card = { 0.090, 0.078, 0.059, 1 },
     cardHover = { 0.106, 0.094, 0.071, 1 },
-    cardSelected = { 0.110, 0.094, 0.063, 1 },
+    cardSelected = { 0.137, 0.114, 0.071, 1 },
     warning = { 0.176, 0.063, 0.055, 1 }, -- red, so warnings stand out from the gold accent
     accent = { 0.851, 0.682, 0.373, 1 },
     accentHover = { 0.902, 0.741, 0.439, 1 },
     accentDown = { 0.722, 0.573, 0.306, 1 },
     accentSoft = { 0.851, 0.682, 0.373, 0.55 },
+    -- Gold fading out: the selected sidebar row, the header's glow and the rim along the top.
+    wash = { 0.851, 0.682, 0.373, 0.17 },
+    glow = { 0.851, 0.682, 0.373, 0.07 },
+    rim = { 0.851, 0.682, 0.373, 0.75 },
+    clear = { 0.851, 0.682, 0.373, 0 },
     onAccent = { 0, 0, 0 },
     text = { 0.929, 0.902, 0.847 },
     bright = { 0.945, 0.918, 0.863 },
@@ -331,6 +334,14 @@ local function Gradient(texture, left, right)
     texture:SetVertexColor(middle[1], middle[2], middle[3], middle[4])
 end
 
+-- A texture of its own filled with that gradient.
+function W.Fade(parent, left, right, layer)
+    local texture = parent:CreateTexture(nil, layer or "BORDER")
+    texture:SetTexture(WHITE)
+    Gradient(texture, left, right)
+    return texture
+end
+
 -- Paint a rounded fill running from `from` (left edge) to `to` (right edge) across `width`, with
 -- an optional ring. The corners take the color at their position; the strips carry the gradient.
 function W.PaintGradient(frame, from, to, width, radius, ring)
@@ -444,11 +455,20 @@ function W.Text(parent, text, x, y, width, template, color)
     return label
 end
 
+-- The width of a label's whole text, even while its region is too narrow to show all of it
+-- (a button about to be fitted to its label).
+function W.TextWidth(region)
+    if region.GetUnboundedStringWidth then return region:GetUnboundedStringWidth() or 0 end
+    return region:GetStringWidth() or 0
+end
+
+-- `text` is a string, or a function of the owner that returns one (nil or "" for no tooltip).
 function W.Tooltip(owner, text)
     if not text then return end
     Hook(owner, "OnEnter", function(self)
-        local message = type(text) == "function" and text(self) or text
-        if not message or message == "" or not GameTooltip then return end
+        local message = text
+        if type(text) == "function" then message = text(self) end
+        if type(message) ~= "string" or message == "" or not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(message, nil, nil, nil, nil, true)
         GameTooltip:Show()
@@ -465,8 +485,9 @@ end
 
 -- Buttons -----------------------------------------------------------------------------------
 
--- Non-action styles: "flat" (filled field), "nav" (sidebar page), "utility" (quiet sidebar
--- link), "ghost" (no fill until hovered) and "menu" (dropdown entry).
+-- Non-action styles: "flat" (filled field), "nav" (sidebar page), "utility" (quieter sidebar
+-- page), "tab" (section tab, underlined when selected), "ghost" (no fill until hovered),
+-- "segment" (one of a segmented control) and "menu" (dropdown entry).
 local function PaintButton(button)
     local style = button.optionsStyle
     if style == "action" then
@@ -495,20 +516,24 @@ local function PaintButton(button)
     elseif style == "segment" then
         fill = selected and C.selected or over and C.navActive or nil
         text = selected and C.accent or over and C.bright or C.muted
-    elseif style == "nav" then
-        fill = selected and C.navActive or over and C.hover or nil
-        text = selected and C.accent or over and C.bright or C.navText
+    elseif style == "nav" or style == "utility" then
+        -- The selected page shows by its gold bar and wash (optionsSelection), not a fill.
+        fill = not selected and over and C.hover or nil
+        text = (selected or over) and C.bright or (style == "nav" and C.navText or C.muted)
         icon = selected and C.accent or over and C.navText or C.dim
-    else -- utility, ghost
-        fill = selected and C.navActive or over and C.hover or nil
-        text = selected and C.accent or over and C.bright or C.muted
+    elseif style == "tab" then
+        text = (selected or over) and C.bright or C.muted
+    else -- ghost
+        fill = selected and C.navActive or over and C.fieldHover or nil
+        text = not enabled and C.disabledText or selected and C.accent or over and C.bright or C.muted
         icon = text
     end
     if fill then W.Paint(button, fill, button.optionsRadius or 8, style == "black" and C.edge or nil) else W.Unpaint(button) end
     local font = button:GetFontString()
     if font then font:SetTextColor(RGB(text)) end
-    if button.optionsIcon and icon then button.optionsIcon:SetVertexColor(RGB(icon)) end
+    if button.optionsIcon then button.optionsIcon:SetVertexColor(RGB(icon or text)) end
     if button.optionsTrailing then button.optionsTrailing:SetVertexColor(RGB(icon or text)) end
+    for _, region in ipairs(button.optionsSelection or {}) do region:SetShown(selected and true or false) end
 end
 W.PaintButton = PaintButton
 
@@ -528,13 +553,14 @@ function W.Button(parent, label, width, height, onClick, style)
     local font = button:CreateFontString(nil, "OVERLAY")
     local role = (style == "action" or style == "black") and "semibold" or "medium"
     if style == "utility" or style == "menu" or style == "result" then role = "regular" end
-    local size = 14
+    local size = (style == "ghost") and 13 or 14
     W.SetFont(font, role, size)
     button:SetFontString(font)
     button:SetText(label or "")
     font:ClearAllPoints()
-    local centered = style == "action" or style == "segment" or style == "black"
-    local inset = style == "text" and 0 or centered and 14 or 12
+    local centered = style == "action" or style == "segment" or style == "black" or style == "tab" or style == "ghost"
+    local inset = style == "text" and 0 or style == "segment" and 4 or (style == "tab" or style == "ghost") and 10
+        or centered and 14 or 12
     font:SetPoint("LEFT", inset, 0)
     font:SetPoint("RIGHT", -inset, 0)
     font:SetJustifyH(centered and "CENTER" or "LEFT")
@@ -564,16 +590,67 @@ function W.Button(parent, label, width, height, onClick, style)
     return button
 end
 
--- Sidebar page with a leading icon.
+-- The width a button needs for its label, with `extra` around it.
+function W.FitButton(button, extra, minimum)
+    local width = math.max(minimum or 0, math.ceil(W.TextWidth(button:GetFontString()) + extra))
+    button:SetWidth(width)
+    return width
+end
+
+-- Sidebar page: a full-width row with a leading icon and, at the right, a small count (`count`).
+-- The selected row has a gold bar at the window's edge and a gold wash fading out to the right.
+-- "utility" rows are the quieter pages pinned to the bottom of the sidebar.
 function W.NavButton(parent, label, icon, width, height, onClick, style)
     local button = W.Button(parent, label, width, height, onClick, style or "nav")
-    local iconSize = button.optionsStyle == "nav" and 16 or 15
-    button.optionsIcon = W.Icon(button, icon, iconSize)
-    button.optionsIcon:SetPoint("LEFT", 10, 0)
+    button.optionsRadius = 0
+    local wash = W.Fade(button, C.wash, C.clear)
+    wash:SetPoint("TOPLEFT"); wash:SetPoint("BOTTOMLEFT")
+    wash:SetWidth(math.floor(width * 0.9))
+    local bar = button:CreateTexture(nil, "ARTWORK")
+    bar:SetColorTexture(RGB(GOLD))
+    bar:SetWidth(2)
+    bar:SetPoint("TOPLEFT"); bar:SetPoint("BOTTOMLEFT")
+    button.optionsSelection = { wash, bar }
+    button.optionsIcon = W.Icon(button, icon, button.optionsStyle == "nav" and 16 or 15)
+    button.optionsIcon:SetPoint("LEFT", 22, 0)
+    button.count = W.Text(button, "", 0, 0, 28, nil, C.muted)
+    W.SetFont(button.count, "medium", 13)
+    button.count:ClearAllPoints()
+    button.count:SetPoint("RIGHT", button, "RIGHT", -18, 0)
+    button.count:SetJustifyH("RIGHT")
+    button.count:SetWordWrap(false)
     local font = button:GetFontString()
     font:ClearAllPoints()
-    font:SetPoint("LEFT", 36, 0)
-    font:SetPoint("RIGHT", -8, 0)
+    font:SetPoint("LEFT", 50, 0)
+    font:SetPoint("RIGHT", -48, 0)
+    PaintButton(button)
+    return button
+end
+
+-- A section tab: its label, underlined in gold while its section is in view.
+function W.TabButton(parent, height, onClick)
+    local button = W.Button(parent, "", 60, height, onClick, "tab")
+    local line = button:CreateTexture(nil, "ARTWORK")
+    line:SetColorTexture(RGB(GOLD))
+    line:SetHeight(2)
+    line:SetPoint("BOTTOMLEFT", 10, 0); line:SetPoint("BOTTOMRIGHT", -10, 0)
+    button.optionsSelection = { line }
+    PaintButton(button)
+    return button
+end
+
+-- A field button with a leading icon, as wide as its label needs (`Fit`).
+function W.IconButton(parent, label, icon, onClick)
+    local button = W.Button(parent, label, 140, 30, onClick, "flat")
+    button.optionsIcon = W.Icon(button, icon, 14)
+    button.optionsIcon:SetPoint("LEFT", 12, 0)
+    local font = button:GetFontString()
+    font:ClearAllPoints()
+    font:SetPoint("LEFT", 34, 0)
+    font:SetPoint("RIGHT", -12, 0)
+    font:SetJustifyH("LEFT")
+    function button:Fit() return W.FitButton(self, 48) end
+    button:Fit()
     PaintButton(button)
     return button
 end
@@ -652,10 +729,28 @@ local function Evaluate(value, control)
     return value
 end
 
+-- `root.holdRefresh` defers the refresh while several settings change together (a section reset).
 local function Changed(root, binding, value, onChanged)
     SetBinding(binding, value)
     if onChanged then onChanged(value) end
-    if not root.retired then root:Refresh() end
+    if not root.retired and not root.holdRefresh then root:Refresh() end
+end
+
+-- The default a setting is reset to: BD.DEFAULTS for a saved key, `binding.default` (a value or a
+-- function) for a computed one. nil when there is none: the control then has no changed mark.
+local function BindingDefault(binding)
+    if type(binding) == "table" then
+        local value = binding.default
+        if type(value) == "function" then return value() end
+        return value
+    end
+    return BD.DEFAULTS and BD.DEFAULTS[binding]
+end
+
+local function SameValue(a, b)
+    if type(a) == "number" and type(b) == "number" then return math.abs(a - b) < 1e-4 end
+    if type(a) == "boolean" or type(b) == "boolean" then return (a and true or false) == (b and true or false) end
+    return a == b
 end
 
 local function SetAvailable(control)
@@ -864,7 +959,7 @@ local function OpenMenu(control, root)
         entry:ClearAllPoints()
         entry:SetPoint("TOPLEFT", 0, -(index - 1) * MENU_ROW)
         entry:Show()
-        width = math.max(width, (entry:GetFontString():GetStringWidth() or 0) + 60)
+        width = math.max(width, W.TextWidth(entry:GetFontString()) + 60)
     end
     -- Clamp long translations while preserving a useful viewport on small UI scales.
     local screenScale = root:GetScale()
@@ -1176,85 +1271,97 @@ function W.WarningBox(parent, text, width)
     return box, label
 end
 
--- A warning about the setting above it hangs under that setting: one red outline wraps both,
--- and the warning box closes its bottom. The outline reaches ATTACH_OUTSET past the row's
--- sides and starts ATTACH_TOP below its top, which the warning takes back from the row's
--- bottom padding so the setting sits evenly inside.
-local ATTACH_OUTSET, ATTACH_TOP, ATTACH_RADIUS = 12, 3, 8
+-- Layout ------------------------------------------------------------------------------------
 
--- W.Paint draws a ring as a full shape under an inset fill, so the inside is filled with the
--- window color: on the settings page that leaves only the 1px outline visible.
-local function SetWarningOutline(row, warning)
-    local outline = row.warningOutline
-    if not warning and not outline then return end
-    if not outline then
-        outline = CreateFrame("Frame", nil, row)
-        -- Behind the row's label and control; the warning box above it covers the bottom.
-        if outline.SetFrameLevel and row.GetFrameLevel then outline:SetFrameLevel(math.max(0, row:GetFrameLevel() - 1)) end
-        W.Paint(outline, C.window, ATTACH_RADIUS, C.warningRing)
-        row.warningOutline = outline
-    end
-    outline:SetShown(warning ~= nil)
-    if row.rule then row.rule:SetShown(not warning) end
-    if warning then
-        outline:ClearAllPoints()
-        outline:SetPoint("TOPLEFT", row, "TOPLEFT", -ATTACH_OUTSET, -ATTACH_TOP)
-        outline:SetPoint("BOTTOMRIGHT", warning, "BOTTOMRIGHT", 1, -1)
-    end
+-- Section cards of compact rows on a scrolling page, two rows a line when the card is wide
+-- enough. A row's caption and control share its top line; what the setting does is written across
+-- the row under them. A setting that differs from its default has a gold mark that puts it back
+-- (so does a right-click), and its card a Reset button. A warning about a setting sits in that
+-- setting's card, right under it. Rows added before the first heading share an untitled card; an
+-- advert stands on the page itself.
+
+local ACTION_HEIGHT = 46              -- the least a row with an action button takes
+local ROW_GAP = 4                     -- over a row's description and over its disabled reason
+local ROW_LEFT, ROW_RIGHT = 18, 16    -- a row's inner edges; the changed mark sits in the left one
+local VALUE_WIDTH = 56                -- a slider's readout
+local CAPTION_GAP = 14                -- between a caption and its control
+local HALVES_MIN = 600                -- card width from which rows stand two a line
+local CARD_HEADER, CARD_FOOT = 40, 6
+local PAGE_TOP, PAGE_BOTTOM = 16, 24
+local CARD_SPACE = 14
+local WARNING_INSET = 12              -- a warning box's margin inside its card
+
+local function Clamp(value, low, high)
+    return math.max(low, math.min(high, value))
 end
 
--- Place a warning box and return its height. Attached, it fills the outline's width with square
--- top corners; its icon lines up with the setting's label and its text ends at the control's edge.
-local function PlaceWarning(row, x, y, width, attached)
-    local inset = attached and ATTACH_OUTSET - 1 or 0
-    local margin = attached and inset or 14
-    local total = width + inset * 2
-    row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", x - inset, y)
-    row:SetWidth(total)
-    row.icon:ClearAllPoints()
-    row.icon:SetPoint("TOPLEFT", margin, -13)
-    local label = row.layoutCaption
-    label:ClearAllPoints()
-    label:SetPoint("TOPLEFT", margin + 26, -12)
-    label:SetWidth(total - margin * 2 - 26)
-    if attached then
-        W.Paint(row, C.warning, ATTACH_RADIUS - 1, nil, "12")
-    else
-        W.Backdrop(row, "warning")
-    end
-    return math.max(18, label:GetStringHeight()) + 24
-end
-
+-- `pageId` and `tabId` name the page for search; `width` is the scroll child's starting width.
 function W.NewLayout(parent, root, pageId, tabId, width)
-    local PAD_LEFT, PAD_RIGHT, TOP = 32, 14, -4
-    local layout = { parent = parent, root = root, page = pageId, tab = tabId, x = PAD_LEFT, y = TOP,
-        width = math.max(200, (width or parent:GetWidth()) - PAD_LEFT - PAD_RIGHT), rows = {} }
-    parent.rows = layout.rows
+    local PAD_LEFT, PAD_RIGHT = 24, 6
+    local layout = { parent = parent, root = root, page = pageId, tab = tabId, x = PAD_LEFT,
+        width = math.max(200, (width or parent:GetWidth()) - PAD_LEFT - PAD_RIGHT),
+        rows = {}, blocks = {}, cards = {}, sections = {}, changedCount = 0, changedRows = {} }
+    parent.optionsLayout = layout
 
-    local function ControlWidth(total)
-        return math.min(CONTROL_WIDTH, math.floor(total * 0.44))
+    -- A section: a card with its title and, while something in it differs from the defaults, a
+    -- Reset button. Without `text` the card is untitled (rows that come before any heading).
+    local function OpenCard(text)
+        local card = CreateFrame("Frame", nil, parent)
+        card:SetSize(layout.width, CARD_HEADER)
+        W.Paint(card, C.card, 10, C.line)
+        card.isCard, card.rows, card.rules = true, {}, {}
+        if text then
+            card.titled = true
+            card.title = W.Text(card, W.Title(text), ROW_LEFT, -12, nil, nil, GOLD)
+            W.SetFont(card.title, "semibold", 15)
+            card.title:SetWordWrap(false)
+            local line = W.Line(card, C.line, "ARTWORK")
+            line:SetHeight(1)
+            line:SetPoint("TOPLEFT", 1, -CARD_HEADER)
+            line:SetPoint("TOPRIGHT", -1, -CARD_HEADER)
+            card.reset = W.Button(card, Localize("Reset"), 64, 26, function() layout:ResetCard(card) end, "ghost")
+            card.reset.optionsRadius = 7
+            card.reset:SetPoint("TOPRIGHT", -8, -7)
+            card.reset:Hide()
+            W.Tooltip(card.reset, Localize("Put this section back to its defaults."))
+        end
+        layout.card = card
+        layout.cards[#layout.cards + 1] = card
+        layout.blocks[#layout.blocks + 1] = card
+        return card
     end
 
-    function layout:Gap(amount)
-        amount = amount or 14
-        self.pendingGap = (self.pendingGap or 0) + amount
-        self.y = self.y - amount
+    -- Where the next row is made: the open section's card, opening an untitled one when needed.
+    local function Host()
+        return layout.card or OpenCard(nil)
     end
 
+    -- Shown in place of the sections while only changed settings are listed and none is.
+    local empty = CreateFrame("Frame", nil, parent)
+    W.Paint(empty, C.card, 10, C.line)
+    local emptyLabel = W.Text(empty, Localize("Nothing on this page differs from the defaults."), 0, 0, 200, nil, MUTED)
+    emptyLabel:ClearAllPoints()
+    emptyLabel:SetPoint("CENTER", empty, "CENTER", 0, 0)
+    emptyLabel:SetJustifyH("CENTER")
+    empty.layoutCaption, empty.layoutKind = emptyLabel, "empty"
+    empty:Hide()
+    layout.empty = empty
+
+    -- A row joins the open section's card; an advert stands on the page and ends that section.
     function layout:AddRow(row, caption, kind)
         row.layoutCaption, row.layoutKind = caption, kind
-        local previous = self.rows[#self.rows]
-        -- Notes and warnings that follow a setting sit a little below its rule.
-        if (kind == "note" or kind == "warning") and previous and previous.layoutKind ~= "heading"
-            and previous.layoutKind ~= "note" and not self.pendingGap then
-            self.pendingGap = 10
-        end
-        row.layoutGap = self.pendingGap or 0
-        self.pendingGap = nil
         self.rows[#self.rows + 1] = row
+        if row:GetParent() == parent then
+            self.card = nil
+            self.blocks[#self.blocks + 1] = row
+        else
+            row.layoutCard = self.card
+            self.card.rows[#self.card.rows + 1] = row
+        end
     end
 
+    -- Rows added inside `build` show only while `predicate()` is true; checked on every reflow.
+    -- A card shows while any of its rows does.
     function layout:When(predicate, build)
         local first = #self.rows + 1
         build(self)
@@ -1266,120 +1373,143 @@ function W.NewLayout(parent, root, pageId, tabId, width)
     end
 
     function layout:Heading(text)
-        if #self.rows > 0 then self:Gap(28) end
         self.section = text
-        local row = CreateFrame("Frame", nil, parent)
-        row:SetSize(self.width, 28)
-        row:SetPoint("TOPLEFT", self.x, self.y)
-        local label = W.Text(row, W.Title(text), 0, -2, self.width, nil, GOLD)
-        W.SetFont(label, "semibold", 15)
-        local line = row:CreateTexture(nil, "ARTWORK")
-        line:SetPoint("BOTTOMLEFT", 0, 2)
-        line:SetPoint("BOTTOMRIGHT", 0, 2)
-        line:SetHeight(1)
-        line:SetColorTexture(RGB(C.line))
-        self:AddRow(row, label, "heading")
-        self.y = self.y - math.max(24, label:GetStringHeight() + 12)
-        return label
+        return OpenCard(text).title
     end
 
+    -- Small supporting text across a section.
     function layout:Note(text)
-        local previous = self.rows[#self.rows]
-        if previous and previous.layoutKind == "heading" then self:Gap(8) end
-        local row = CreateFrame("Frame", nil, parent)
-        row:SetPoint("TOPLEFT", self.x, self.y)
-        row:SetWidth(self.width)
-        local label = W.SetSmall(W.Text(row, text, 0, -2, self.width, nil, MUTED))
-        local height = math.max(16, label:GetStringHeight()) + 12
-        row:SetHeight(height)
+        local row = CreateFrame("Frame", nil, Host())
+        row:SetSize(self.width, 28)
+        local label = W.SetSmall(W.Text(row, text, ROW_LEFT, -10, self.width - ROW_LEFT - ROW_RIGHT, nil, MUTED))
         label.row = row
         self:AddRow(row, label, "note")
-        self.y = self.y - height
         return label
     end
 
-    -- The setting row a warning is about: the nearest control above it, past other notes and
-    -- warnings. Headings, cards and promos end the search, so those warnings flag nothing.
+    -- The setting row a warning is about: the nearest control above it in the same card, past
+    -- other notes and warnings.
     function layout:WarningTarget()
         for index = #self.rows, 1, -1 do
-            local kind = self.rows[index].layoutKind
-            if kind == "control" then return self.rows[index] end
-            if kind ~= "note" and kind ~= "warning" then return nil end
+            local row = self.rows[index]
+            if row.layoutCard ~= self.card then return nil end
+            if row.layoutKind == "control" then return row end
+            if row.layoutKind ~= "note" and row.layoutKind ~= "warning" then return nil end
         end
     end
 
-    -- `target` is the row the warning attaches under; default the setting above, false for none.
+    -- A warning in the section. `target` is the setting it is about (default: the one above it,
+    -- false for none); that setting keeps a line of its own with the warning right under it.
     function layout:Warning(text, target)
+        local host = Host()
         if target == nil then target = self:WarningTarget() end
-        local row, label = W.WarningBox(parent, text, self.width)
-        row:SetPoint("TOPLEFT", self.x, self.y)
-        local height = row:GetHeight()
+        local row = CreateFrame("Frame", nil, host)
+        row:SetSize(self.width, 40)
+        local box = CreateFrame("Frame", nil, row)
+        box:SetSize(self.width - WARNING_INSET * 2, 40)
+        W.Paint(box, C.warning, 8)
+        local icon = W.Icon(box, "Warning", 16, C.warningIcon)
+        icon:SetPoint("TOPLEFT", 12, -12)
+        local label = W.SetSmall(W.Text(box, text, 38, -11, self.width - WARNING_INSET * 2 - 50, nil, C.warningText))
+        row.box, row.icon = box, icon
         label.row = row
         row.warningTarget = target or nil
         self:AddRow(row, label, "warning")
-        self.y = self.y - height - 10
         return label
     end
 
-    function layout:NewRow(label, minimum, disabledReason, tip)
-        local row = CreateFrame("Frame", nil, parent)
-        row:SetWidth(self.width)
-        row:SetPoint("TOPLEFT", self.x, self.y)
+    -- A setting row: the caption on the left of its top line (the control goes on the right), the
+    -- description under both and, while the control is disabled, the reason under that.
+    function layout:NewRow(label, disabledReason, tip)
+        local row = CreateFrame("Frame", nil, Host())
+        row:SetSize(self.width, ACTION_HEIGHT)
         row:EnableMouse(true)
-        local rule = row:CreateTexture(nil, "BACKGROUND")
-        rule:SetHeight(1)
-        rule:SetPoint("BOTTOMLEFT"); rule:SetPoint("BOTTOMRIGHT")
-        rule:SetColorTexture(RGB(C.rule))
-        row.rule = rule
-        local controlWidth = ControlWidth(self.width)
-        local textWidth = self.width - controlWidth - 24
-        local caption = W.Text(row, label, 0, -ROW_PAD, textWidth, nil, TEXT)
+        local inner = self.width - ROW_LEFT - ROW_RIGHT
+        local caption = W.Text(row, label, ROW_LEFT, -ROW_PAD, nil, nil, TEXT)
         W.SetFont(caption, "medium", 14)
-        local description = W.SetSmall(W.Text(row, Evaluate(tip) or "", 0, 0, textWidth, nil, MUTED))
-        description:SetShown(description:GetText() ~= nil)
+        local text = Evaluate(tip)
+        local description = W.SetSmall(W.Text(row, text or "", ROW_LEFT, 0, inner, nil, MUTED))
+        description:SetShown(text ~= nil and text ~= "")
         row.layoutDescription, row.descriptionSource = description, tip
         local reason
         if disabledReason then
-            reason = W.SetSmall(W.Text(row, Evaluate(disabledReason) or "", 0, 0, textWidth, nil, C.reasonText))
+            reason = W.SetSmall(W.Text(row, Evaluate(disabledReason) or "", ROW_LEFT, 0, inner, nil, C.reasonText))
         end
-        row.minimumHeight, row.layoutReason = minimum or ROW_MINIMUM, reason
+        row.layoutReason = reason
         self:AddRow(row, caption, "control")
-        local y = self.y
-        local height = row.minimumHeight
-        row:SetHeight(height)
-        self.y = self.y - height
-        return row, caption, reason, controlWidth, y
+        return row, caption, reason
     end
 
-    function layout:Register(control, binding, row, caption, reason, y, tip, enabled, onChanged, disabledReason)
+    -- Tie a control to its setting's default: a gold mark beside the caption while the setting
+    -- differs (click it to put the default back), a right-click reset on `targets`, and a tooltip
+    -- saying so. A setting without a known default gets none of these.
+    local function Bind(control, row, targets)
+        function control:IsChanged()
+            local default = BindingDefault(self.binding)
+            if default == nil then return false end
+            return not SameValue(GetBinding(self.binding), default)
+        end
+        function control:ResetSetting()
+            if not self:IsChanged() or (self.IsEnabled and not self:IsEnabled()) then return end
+            Changed(root, self.binding, BindingDefault(self.binding), self.onChanged)
+        end
+        if BindingDefault(control.binding) == nil then return end
+        local mark = CreateFrame("Button", nil, row)
+        mark:SetSize(16, 16)
+        mark.dot = Circle(mark, 6, GOLD, "ARTWORK")
+        mark.dot:SetPoint("CENTER")
+        mark.icon = W.Icon(mark, "Reset", 13, GOLD, "OVERLAY")
+        mark.icon:SetPoint("CENTER")
+        mark.icon:Hide()
+        mark:SetScript("OnEnter", function(self) self.dot:Hide(); self.icon:Show() end)
+        mark:SetScript("OnLeave", function(self) self.dot:Show(); self.icon:Hide() end)
+        mark:SetScript("OnClick", function() control:ResetSetting() end)
+        mark:Hide()
+        W.Tooltip(mark, Localize("Reset to default"))
+        row.layoutMark = mark
+        local function RightClick(_, button)
+            if button == "RightButton" then control:ResetSetting() end
+        end
+        local function Tip()
+            if control:IsChanged() then return Localize("Changed from the default. Right-click to reset.") end
+        end
+        for _, target in ipairs(targets) do
+            Hook(target, "OnMouseUp", RightClick)
+            W.Tooltip(target, Tip)
+        end
+    end
+
+    -- `targets`, when given, are the frames a right-click resets the setting from.
+    function layout:Register(control, binding, row, caption, reason, _, tip, enabled, onChanged, disabledReason, targets)
         control.row, control.label, control.reason = row, caption, reason
         row.layoutControl = control
         control.binding, control.isEnabled, control.onChanged = binding, enabled, onChanged
         control.disabledReason = disabledReason
-        -- Descriptions are written under each label, so rows need no hover tooltip.
         local meta = { id = BindingId(binding), label = caption:GetText(), tip = Evaluate(tip, control),
-            page = pageId, tab = tabId, section = self.section, y = y }
+            page = pageId, tab = tabId, section = self.section, y = 0 }
         control.searchMeta = meta
         root:RegisterControl(control, meta)
+        if targets then Bind(control, row, targets) end
         return control
     end
 
     function layout:Checkbox(key, label, tip, enabledPredicate, onChanged, disabledReason)
-        local row, caption, reason, _, y = self:NewRow(label, ROW_MINIMUM, disabledReason, tip)
+        local row, caption, reason = self:NewRow(label, disabledReason, tip)
         local control = W.Switch(row)
-        control:SetPoint("TOPRIGHT", 0, -ROW_PAD)
         control.layoutType = "switch"
-        self:Register(control, key, row, caption, reason, y, tip, enabledPredicate, onChanged, disabledReason)
-        control:SetScript("OnClick", function(self)
-            self.animateNext = true
-            if self:IsEnabled() then Changed(root, key, self:GetChecked() and true or false, onChanged) end
-            self:Paint()
-        end)
-        row:SetScript("OnMouseUp", function(_, mouseButton)
+        -- Clicking anywhere on the row flips the switch.
+        Hook(row, "OnMouseUp", function(_, mouseButton)
             if mouseButton == "LeftButton" and control:IsEnabled() then
                 control.animateNext = true
                 Changed(root, key, not GetBinding(key), onChanged)
             end
+        end)
+        self:Register(control, key, row, caption, reason, nil, tip, enabledPredicate, onChanged, disabledReason,
+            { row, control })
+        control:SetScript("OnClick", function(self)
+            self.animateNext = true
+            if self:IsEnabled() then Changed(root, key, self:GetChecked() and true or false, onChanged) end
+            self:Paint()
         end)
         function control:Refresh()
             self:SetChecked(GetBinding(key) and true or false)
@@ -1390,10 +1520,10 @@ function W.NewLayout(parent, root, pageId, tabId, width)
     end
 
     function layout:Slider(key, label, minimum, maximum, step, formatter, enabledPredicate, onChanged, disabledReason)
-        local row, caption, reason, controlWidth, y = self:NewRow(label, ROW_MINIMUM, disabledReason)
+        local row, caption, reason = self:NewRow(label, disabledReason)
         local control = CreateFrame("Slider", nil, row)
         if control.SetOrientation then control:SetOrientation("HORIZONTAL") end
-        control:SetSize(controlWidth - 64, 20)
+        control:SetSize(140, 20)
         control:SetMinMaxValues(minimum, maximum)
         control:SetValueStep(step)
         if control.SetObeyStepOnDrag then control:SetObeyStepOnDrag(true) end
@@ -1414,15 +1544,16 @@ function W.NewLayout(parent, root, pageId, tabId, width)
         fill:SetPoint("TOPLEFT"); fill:SetPoint("BOTTOMLEFT")
         W.Paint(fill, GOLD, 2)
         control.rail, control.fill = rail, fill
-        local valueText = W.Text(row, "", 0, 0, 52, nil, C.bright)
+        local valueText = W.Text(row, "", 0, 0, VALUE_WIDTH, nil, C.bright)
         W.SetFont(valueText, "medium", 14)
         valueText:ClearAllPoints()
-        valueText:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, -ROW_PAD)
+        valueText:SetPoint("RIGHT", row, "TOPRIGHT", -ROW_RIGHT, -(ROW_PAD + CONTROL_HEIGHT / 2))
         valueText:SetJustifyH("RIGHT")
         valueText:SetWordWrap(false)
         control.valueText = valueText
         control.layoutType = "slider"
-        self:Register(control, key, row, caption, reason, y, nil, enabledPredicate, onChanged, disabledReason)
+        self:Register(control, key, row, caption, reason, nil, nil, enabledPredicate, onChanged, disabledReason,
+            { row, control })
         local function Normalize(value)
             value = math.max(minimum, math.min(maximum, value))
             local rounded = minimum + math.floor((value - minimum) / step + 0.5) * step
@@ -1515,10 +1646,9 @@ function W.NewLayout(parent, root, pageId, tabId, width)
     end
 
     function layout:Choice(key, label, options, tip, enabledPredicate, onChanged, disabledReason)
-        local row, caption, reason, controlWidth, y = self:NewRow(label, ROW_MINIMUM, disabledReason, tip)
-        local control = W.Button(row, "", controlWidth, CONTROL_HEIGHT, nil, "flat")
+        local row, caption, reason = self:NewRow(label, disabledReason, tip)
+        local control = W.Button(row, "", 200, CONTROL_HEIGHT, nil, "flat")
         control.layoutType = "choice"
-        control:SetPoint("TOPRIGHT", 0, -ROW_PAD)
         local font = control:GetFontString()
         font:SetPoint("LEFT", 12, 0)
         font:SetPoint("RIGHT", -32, 0)
@@ -1527,7 +1657,8 @@ function W.NewLayout(parent, root, pageId, tabId, width)
         control.optionsTrailing = W.Icon(control, "ChevronDown", 16, C.muted, "OVERLAY")
         control.optionsTrailing:SetPoint("RIGHT", -10, 0)
         control.options = options
-        self:Register(control, key, row, caption, reason, y, tip, enabledPredicate, onChanged, disabledReason)
+        self:Register(control, key, row, caption, reason, nil, tip, enabledPredicate, onChanged, disabledReason,
+            { row, control })
         control:SetScript("OnClick", function() OpenMenu(control, root) end)
         Hook(control, "OnHide", function() if control.menu then control.menu:Hide() end end)
         control.Paint = PaintButton
@@ -1547,14 +1678,14 @@ function W.NewLayout(parent, root, pageId, tabId, width)
     local function FocusPaint(self) W.Backdrop(self, "focus") end
 
     function layout:Input(key, label, tip, onChanged, enabledPredicate, disabledReason)
-        local row, caption, reason, _, y = self:NewRow(label, ROW_MINIMUM, disabledReason, tip)
+        local row, caption, reason = self:NewRow(label, disabledReason, tip)
         local control = W.EditBox(row, 120, CONTROL_HEIGHT)
-        control:SetPoint("TOPRIGHT", 0, -ROW_PAD)
         control:SetMaxLetters(12)
         control:SetNumeric(false)
         control:SetJustifyH("RIGHT")
         control.layoutType = "amount"
-        self:Register(control, key, row, caption, reason, y, tip, enabledPredicate, onChanged, disabledReason)
+        self:Register(control, key, row, caption, reason, nil, tip, enabledPredicate, onChanged, disabledReason,
+            { row, control })
         local function Commit(self)
             if self.refreshing or not self:IsEnabled() then return end
             if not self.dirty then return end
@@ -1596,9 +1727,9 @@ function W.NewLayout(parent, root, pageId, tabId, width)
         return control
     end
 
-    -- A secondary button. Its description, when present, sits to the left.
+    -- A secondary button. Its description, when present, sits to its left.
     function layout:Action(id, label, tip, callback, enabledPredicate, disabledReason)
-        local row, caption, reason, _, y = self:NewRow(label, ROW_MINIMUM, disabledReason, tip)
+        local row, caption, reason = self:NewRow(label, disabledReason, tip)
         local control = W.Button(row, label, 160, CONTROL_HEIGHT, function()
             root:DismissTransient()
             if callback then callback() end
@@ -1609,9 +1740,8 @@ function W.NewLayout(parent, root, pageId, tabId, width)
         font:SetJustifyH("CENTER")
         W.SetFont(font, "medium", 14)
         caption:Hide()
-        control:SetPoint("TOPRIGHT", 0, -ROW_PAD)
         control.layoutType = "action"
-        self:Register(control, id, row, caption, reason, y, tip, enabledPredicate, nil, disabledReason)
+        self:Register(control, id, row, caption, reason, nil, tip, enabledPredicate, nil, disabledReason)
         control.Paint = PaintButton
         function control:Refresh()
             if self.isEnabled then SetAvailable(self) end
@@ -1625,13 +1755,13 @@ function W.NewLayout(parent, root, pageId, tabId, width)
 
     -- Free text such as a name, committed on Enter or focus loss (Input parses amounts instead).
     function layout:TextInput(key, label, tip, maxLetters, onChanged, enabledPredicate, disabledReason)
-        local row, caption, reason, controlWidth, y = self:NewRow(label, ROW_MINIMUM, disabledReason, tip)
-        local control = W.EditBox(row, controlWidth, CONTROL_HEIGHT)
-        control:SetPoint("TOPRIGHT", 0, -ROW_PAD)
+        local row, caption, reason = self:NewRow(label, disabledReason, tip)
+        local control = W.EditBox(row, 200, CONTROL_HEIGHT)
         control:SetMaxLetters(maxLetters or 24)
         control:SetNumeric(false)
         control.layoutType = "input"
-        self:Register(control, key, row, caption, reason, y, tip, enabledPredicate, onChanged, disabledReason)
+        self:Register(control, key, row, caption, reason, nil, tip, enabledPredicate, onChanged, disabledReason,
+            { row, control })
         local function Commit(self)
             if self.refreshing or not self:IsEnabled() or not self.dirty then return end
             self.dirty = nil
@@ -1670,12 +1800,10 @@ function W.NewLayout(parent, root, pageId, tabId, width)
     -- Picture cards side by side that pick one value, e.g. the display mode. Each card is
     -- { id, title, body, image, art }; title and body are already localized. `art` (or the
     -- id) names built-in artwork; otherwise `image` is shown.
+    local ART_HEIGHT, CARD_TITLE_TOP = 96, 116
     function layout:Cards(key, cards, onChanged)
-        local previous = self.rows[#self.rows]
-        if previous and previous.layoutKind == "heading" then self:Gap(12) elseif previous then self:Gap(10) end
-        local row = CreateFrame("Frame", nil, parent)
-        row:SetPoint("TOPLEFT", self.x, self.y)
-        row:SetWidth(self.width)
+        local row = CreateFrame("Frame", nil, Host())
+        row:SetSize(self.width, 200)
         row.cards = {}
         local titles = {}
         for index, info in ipairs(cards) do
@@ -1693,7 +1821,7 @@ function W.NewLayout(parent, root, pageId, tabId, width)
             end
             card.art = art
             card.radio = Circle(card, 16, C.radio, "ARTWORK", 1)
-            card.hole = Circle(card, 12, C.card, "ARTWORK", 2)
+            card.hole = Circle(card, 12, C.window, "ARTWORK", 2)
             card.hole:SetPoint("CENTER", card.radio, "CENTER")
             card.badge = Circle(card, 6, C.knobOn, "ARTWORK", 3)
             card.badge:SetPoint("CENTER", card.radio, "CENTER")
@@ -1706,16 +1834,14 @@ function W.NewLayout(parent, root, pageId, tabId, width)
             end)
             card:SetScript("OnEnter", function(self) self:Paint() end)
             card:SetScript("OnLeave", function(self) self:Paint() end)
+            -- A darker well inside the section card; the chosen one is lit and ringed in gold.
             function card:Paint()
                 local selected = self.id == GetBinding(key)
                 local over = self.IsMouseOver and self:IsMouseOver()
-                if selected then
-                    W.Backdrop(self, "cardSelected")
-                else
-                    W.Paint(self, over and C.cardHover or C.card, 10)
-                end
+                local fill = selected and C.cardSelected or over and C.cardHover or C.window
+                W.Paint(self, fill, 10, selected and GOLD or C.edge)
                 self.radio:SetVertexColor(RGB(selected and GOLD or C.radio))
-                self.hole:SetVertexColor(RGB(over and not selected and C.cardHover or C.card))
+                self.hole:SetVertexColor(RGB(fill))
                 self.hole:SetShown(not selected)
                 self.badge:SetShown(selected)
                 self.title:SetTextColor(RGB(selected and C.bright or C.text))
@@ -1726,40 +1852,43 @@ function W.NewLayout(parent, root, pageId, tabId, width)
         function row:Refresh()
             for _, card in ipairs(self.cards) do card:Paint() end
         end
-        -- Lay the cards out across the page width; returns the row height.
-        function row:LayoutCards(width)
+        -- Lay the cards out across `width`, `x` in and `y` down the row; returns their height.
+        function row:LayoutCards(width, x, y)
+            x, y = x or 0, y or 0
             local gap, count = 14, #self.cards
             local cardWidth = math.floor((width - gap * (count - 1)) / count)
-            local artHeight = 96
             local tallest = 0
             for index, card in ipairs(self.cards) do
                 card:ClearAllPoints()
-                card:SetPoint("TOPLEFT", (index - 1) * (cardWidth + gap), 0)
+                card:SetPoint("TOPLEFT", self, "TOPLEFT", x + (index - 1) * (cardWidth + gap), -y)
                 card:SetWidth(cardWidth)
                 card.art:ClearAllPoints()
                 card.art:SetPoint("TOPLEFT", 6, -6)
-                card.art:SetSize(cardWidth - 12, artHeight)
+                card.art:SetSize(cardWidth - 12, ART_HEIGHT)
                 card.title:SetWidth(cardWidth - 56)
                 card.title:ClearAllPoints()
-                card.title:SetPoint("TOPLEFT", card, "TOPLEFT", 40, -(artHeight + 20))
+                card.title:SetPoint("TOPLEFT", card, "TOPLEFT", 40, -(ART_HEIGHT + 20))
                 card.radio:ClearAllPoints()
-                card.radio:SetPoint("TOPLEFT", card, "TOPLEFT", 16, -(artHeight + 20))
+                card.radio:SetPoint("TOPLEFT", card, "TOPLEFT", 16, -(ART_HEIGHT + 20))
                 card.body:ClearAllPoints()
-                card.body:SetPoint("TOPLEFT", card, "TOPLEFT", 16, -(artHeight + 28 + card.title:GetStringHeight()))
+                card.body:SetPoint("TOPLEFT", card, "TOPLEFT", 16, -(ART_HEIGHT + 28 + card.title:GetStringHeight()))
                 card.body:SetWidth(cardWidth - 32)
-                tallest = math.max(tallest, artHeight + 44 + card.title:GetStringHeight() + card.body:GetStringHeight())
+                tallest = math.max(tallest, ART_HEIGHT + 44 + card.title:GetStringHeight() + card.body:GetStringHeight())
             end
             for _, card in ipairs(self.cards) do card:SetHeight(tallest) end
             return tallest
         end
         row.label = row.cards[1].title
+        row.layoutControl, row.binding, row.onChanged = row, key, onChanged
         self:AddRow(row, row.cards[1].title, "cards")
         local meta = { id = BindingId(key), label = table.concat(titles, " / "), page = pageId, tab = tabId,
-            section = self.section, y = self.y }
+            section = self.section, y = 0 }
         row.searchMeta = meta
         root:RegisterControl(row, meta)
+        local targets = { row }
+        for _, card in ipairs(row.cards) do targets[#targets + 1] = card end
+        Bind(row, row, targets)
         row:Refresh()
-        self.y = self.y - row:LayoutCards(self.width)
         return row
     end
 
@@ -1767,6 +1896,7 @@ function W.NewLayout(parent, root, pageId, tabId, width)
     -- a short pitch, a checklist of features and a call-to-action button. `spec` fields: id (search
     -- id), logo (texture path), logoCoords (optional texcoords), badge, title, body, features (list),
     -- button, onClick, foot, from / to (gradient colors), ring (accent for ring, badge and ticks).
+    -- It stands on the page itself, after the sections.
     local PROMO_PAD, PROMO_LOGO, PROMO_GAP, PROMO_RADIUS = 22, 64, 18, 14
     local function PromoText(owner, text, color, role, size)
         local label = W.Text(owner, text, 0, 0, nil, nil, color)
@@ -1774,9 +1904,7 @@ function W.NewLayout(parent, root, pageId, tabId, width)
         return label
     end
     function layout:Promo(spec)
-        if #self.rows > 0 then self:Gap(28) end
         local row = CreateFrame("Frame", nil, parent)
-        row:SetPoint("TOPLEFT", self.x, self.y)
         row:SetWidth(self.width)
         row.spec = spec
 
@@ -1805,7 +1933,7 @@ function W.NewLayout(parent, root, pageId, tabId, width)
         row.badgeText:SetWordWrap(false)
         W.Paint(row.badge, spec.ring, 11)
 
-        row.title = PromoText(row, spec.title, C.bright, "semibold", 21)
+        row.title = PromoText(row, spec.title, C.bright, "semibold", 22)
         row.body = PromoText(row, spec.body, C.navText, "regular", 15)
 
         row.features = {}
@@ -1844,7 +1972,7 @@ function W.NewLayout(parent, root, pageId, tabId, width)
             self.logoFrame:ClearAllPoints()
             self.logoFrame:SetPoint("TOPLEFT", self, "TOPLEFT", PROMO_PAD, -PROMO_PAD)
 
-            self.badge:SetSize(math.floor(self.badgeText:GetStringWidth() + 22 + 0.5), 22)
+            self.badge:SetSize(math.floor(W.TextWidth(self.badgeText) + 22 + 0.5), 22)
             self.badge:ClearAllPoints()
             self.badge:SetPoint("TOPLEFT", self, "TOPLEFT", textX, -PROMO_PAD)
             local y = PROMO_PAD + 22 + 10
@@ -1880,7 +2008,7 @@ function W.NewLayout(parent, root, pageId, tabId, width)
             if #self.features > 0 then y = lineTop + lineHeight + 22 end
 
             -- Call to action, with the small print beside it (or under it when narrow).
-            local buttonWidth = math.max(170, math.floor(self.button:GetFontString():GetStringWidth() + 48 + 0.5))
+            local buttonWidth = math.max(170, math.ceil(W.TextWidth(self.button:GetFontString()) + 48))
             self.button:SetSize(buttonWidth, 36)
             self.button:ClearAllPoints()
             self.button:SetPoint("TOPLEFT", self, "TOPLEFT", textX, -y)
@@ -1909,140 +2037,331 @@ function W.NewLayout(parent, root, pageId, tabId, width)
 
         self:AddRow(row, row.title, "promo")
         local meta = { id = spec.id or "promo", label = spec.title, tip = spec.body, page = pageId, tab = tabId,
-            section = self.section, y = self.y }
+            section = self.section, y = 0 }
         root:RegisterControl(row, meta)
-        self.y = self.y - row:LayoutPromo(self.width)
         return row
     end
 
-    -- Size a setting row to its label, description and control; returns its height.
-    local function PlaceControlRow(row, width)
+    ---------------------------------------------------------------------------------------------
+    -- Placing
+    ---------------------------------------------------------------------------------------------
+
+    -- Size a setting row to `width`: the caption and the control on a top line, the description
+    -- and any disabled reason across the row under them. `line` is the top line's height where two
+    -- rows share a line, so that their captions and descriptions stand level. Returns the row's
+    -- height and its own top line's.
+    local function PlaceControlRow(row, width, line)
         local caption, control = row.layoutCaption, row.layoutControl
-        local controlWidth = ControlWidth(width)
-        local controlHeight = CONTROL_HEIGHT
-        local textWidth = width - controlWidth - 24
-        if control.layoutType == "action" then
-            control:SetWidth(math.min(width, math.max(120, control:GetFontString():GetStringWidth() + 32)))
-            textWidth = width - control:GetWidth() - 24
-            caption:SetWidth(textWidth)
-        elseif control.layoutType == "switch" then
-            textWidth = width - 40 - 24
-            controlHeight = 24
-        elseif control.layoutType == "amount" then
-            textWidth = width - control:GetWidth() - 24
-        elseif control.layoutType == "slider" then
-            control:SetWidth(controlWidth - 64)
-            controlHeight = 20
-        elseif control.layoutType then
-            control:SetWidth(controlWidth)
+        local description, reason = row.layoutDescription, row.layoutReason
+        local kind = control.layoutType
+        local inner = width - ROW_LEFT - ROW_RIGHT
+        local taken = 40   -- a switch
+        if kind == "slider" then
+            local track = Clamp(math.floor(width * 0.34), 90, 220)
+            control:SetWidth(track)
+            taken = track + 8 + VALUE_WIDTH
+        elseif kind == "choice" or kind == "input" then
+            local field = Clamp(math.floor(width * 0.55), 150, 240)
+            control:SetWidth(field)
+            taken = field
+        elseif kind == "amount" then
+            taken = control:GetWidth()
         end
-        caption:SetWidth(textWidth)
-        local description = row.layoutDescription
-        local textHeight = 0
-        if caption:IsShown() then textHeight = caption:GetStringHeight() end
-        if description and description:IsShown() then
-            description:SetWidth(textWidth)
+        caption:SetWidth(math.max(1, inner - taken - CAPTION_GAP))
+        local own = math.ceil(math.max(CONTROL_HEIGHT, caption:GetStringHeight()))
+        line = line or own
+        local middle = ROW_PAD + line / 2
+        caption:ClearAllPoints()
+        caption:SetPoint("LEFT", row, "TOPLEFT", ROW_LEFT, -middle)
+        local y = ROW_PAD + line
+        if description:IsShown() then
+            description:SetWidth(inner)
             description:ClearAllPoints()
-            local top = ROW_PAD + (textHeight > 0 and textHeight + 4 or 0)
-            description:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -top)
-            textHeight = top - ROW_PAD + description:GetStringHeight()
+            description:SetPoint("TOPLEFT", row, "TOPLEFT", ROW_LEFT, -(y + ROW_GAP))
+            y = y + ROW_GAP + description:GetStringHeight()
         end
-        local compact = math.max(row.minimumHeight, ROW_PAD * 2 + math.max(textHeight, controlHeight))
-        row.compactHeight = compact
-        -- Center the control against short text; on long descriptions, align it to the label.
-        local controlY = -math.floor((compact - controlHeight) / 2 + 0.5)
-        if textHeight > controlHeight + 28 and caption:IsShown() then
-            controlY = -math.floor(ROW_PAD + caption:GetStringHeight() / 2 - controlHeight / 2 + 0.5)
+        if reason and reason:IsShown() then
+            reason:SetWidth(inner)
+            reason:ClearAllPoints()
+            reason:SetPoint("TOPLEFT", row, "TOPLEFT", ROW_LEFT, -(y + ROW_GAP))
+            y = y + ROW_GAP + reason:GetStringHeight()
         end
-        local described = description and description:IsShown()
-        if control.layoutType == "action" and described and not caption:IsShown() then
-            -- A lone description reads as the button's label: center the two on one line.
-            description:ClearAllPoints()
-            description:SetPoint("TOPLEFT", row, "TOPLEFT", 0,
-                -math.max(ROW_PAD, math.floor((compact - description:GetStringHeight()) / 2 + 0.5)))
-        end
-        if control.layoutType == "action" and not described then
-            control:ClearAllPoints()
-            control:SetPoint("TOPLEFT", row, "TOPLEFT", 0, controlY)
-        elseif control.layoutType == "slider" then
-            control:ClearAllPoints()
-            control:SetPoint("TOPRIGHT", row, "TOPRIGHT", -64, controlY)
+        control:ClearAllPoints()
+        if kind == "slider" then
+            control:SetPoint("RIGHT", row, "TOPRIGHT", -(ROW_RIGHT + VALUE_WIDTH + 8), -middle)
             control.valueText:ClearAllPoints()
-            control.valueText:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, controlY + 1)
-            control.valueText:SetWidth(52)
+            control.valueText:SetPoint("RIGHT", row, "TOPRIGHT", -ROW_RIGHT, -middle)
+            control.valueText:SetWidth(VALUE_WIDTH)
             control:PaintFill(tonumber(control:GetValue()) or 0)
         else
-            control:ClearAllPoints()
-            control:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, controlY)
+            control:SetPoint("RIGHT", row, "TOPRIGHT", -ROW_RIGHT, -middle)
         end
-        local height = compact
-        if row.layoutReason then
-            row.layoutReason:SetWidth(textWidth)
-            row.layoutReason:ClearAllPoints()
-            row.layoutReason:SetPoint("TOPLEFT", 0, -(compact - ROW_PAD + REASON_GAP))
-            if row.layoutReason:IsShown() then
-                height = compact + REASON_GAP + math.max(16, row.layoutReason:GetStringHeight())
-            end
+        if row.layoutMark then
+            row.layoutMark:ClearAllPoints()
+            row.layoutMark:SetPoint("CENTER", row, "TOPLEFT", ROW_LEFT / 2, -middle)
+        end
+        return math.ceil(y + ROW_PAD), own
+    end
+
+    -- An action row: what the button does on the left, the button on the right. Without a
+    -- description the button stands at the left edge instead.
+    local function PlaceActionRow(row, width)
+        local control, description, reason = row.layoutControl, row.layoutDescription, row.layoutReason
+        local inner = width - ROW_LEFT - ROW_RIGHT
+        local buttonWidth = math.min(inner, W.FitButton(control, 32, 120))
+        control:SetWidth(buttonWidth)
+        local textWidth = math.max(1, inner - buttonWidth - CAPTION_GAP)
+        local described = description:IsShown()
+        local textHeight = 0
+        if described then
+            description:SetWidth(textWidth)
+            textHeight = description:GetStringHeight()
+        end
+        local reasonHeight = 0
+        if reason and reason:IsShown() then
+            reason:SetWidth(textWidth)
+            reasonHeight = (described and ROW_GAP or 0) + reason:GetStringHeight()
+        end
+        local block = textHeight + reasonHeight
+        local height = math.ceil(math.max(ACTION_HEIGHT, block + ROW_PAD * 2))
+        local top = math.floor((height - block) / 2 + 0.5)
+        if described then
+            description:ClearAllPoints()
+            description:SetPoint("TOPLEFT", row, "TOPLEFT", ROW_LEFT, -top)
+        end
+        if reasonHeight > 0 then
+            reason:ClearAllPoints()
+            reason:SetPoint("TOPLEFT", row, "TOPLEFT", ROW_LEFT, -(top + block - reason:GetStringHeight()))
+        end
+        control:ClearAllPoints()
+        if block > 0 then
+            control:SetPoint("RIGHT", row, "TOPRIGHT", -ROW_RIGHT, -height / 2)
+        else
+            control:SetPoint("LEFT", row, "TOPLEFT", ROW_LEFT, -height / 2)
         end
         return height
     end
 
+    -- Size any row to `width`; returns the height it needs (a setting row also its top line's).
+    -- `attached`: a warning right under the setting it is about.
+    local function PlaceRow(row, width, line, attached)
+        local kind, caption = row.layoutKind, row.layoutCaption
+        if kind == "control" then
+            if row.layoutControl.layoutType == "action" then return PlaceActionRow(row, width) end
+            return PlaceControlRow(row, width, line)
+        elseif kind == "note" then
+            caption:SetWidth(math.max(1, width - ROW_LEFT - ROW_RIGHT))
+            caption:ClearAllPoints()
+            caption:SetPoint("TOPLEFT", row, "TOPLEFT", ROW_LEFT, -10)
+            return math.ceil(math.max(16, caption:GetStringHeight()) + 20)
+        elseif kind == "warning" then
+            local top, inner = attached and 0 or 10, width - WARNING_INSET * 2
+            caption:SetWidth(math.max(1, inner - 50))
+            local boxHeight = math.ceil(math.max(18, caption:GetStringHeight()) + 22)
+            row.box:ClearAllPoints()
+            row.box:SetPoint("TOPLEFT", row, "TOPLEFT", WARNING_INSET, -top)
+            row.box:SetSize(inner, boxHeight)
+            return top + boxHeight + 12
+        elseif kind == "cards" then
+            local top = ROW_PAD + 2
+            local height = row:LayoutCards(width - ROW_LEFT - ROW_RIGHT, ROW_LEFT, top)
+            if row.layoutMark then
+                row.layoutMark:ClearAllPoints()
+                row.layoutMark:SetPoint("CENTER", row, "TOPLEFT", ROW_LEFT / 2, -(top + CARD_TITLE_TOP + 8))
+            end
+            return top + height + ROW_PAD + 2
+        elseif kind == "promo" then
+            return row:LayoutPromo(width)
+        elseif kind == "empty" then
+            caption:SetWidth(math.max(1, width - 32))
+            return math.ceil(caption:GetStringHeight() + 60)
+        end
+        return 0
+    end
+
+    -- A setting shares its line with a neighbour unless it is an action or has a warning under it.
+    local function Pairable(row, attachedTo)
+        return row.layoutKind == "control" and row.layoutControl.layoutType ~= "action" and not attachedTo[row]
+    end
+
+    -- The `index`th hairline of a card.
+    local function Rule(card, index)
+        local rule = card.rules[index]
+        if not rule then
+            rule = W.Line(card, C.line, "ARTWORK")
+            card.rules[index] = rule
+        end
+        rule:ClearAllPoints()
+        rule:Show()
+        return rule
+    end
+
+    -- Lay a card's visible rows out; returns the card's height.
+    local function PlaceCard(card, list, width, attachedTo)
+        -- Two settings share a line when the card is wide enough; the last of an odd run keeps to
+        -- the left half, and a row with no neighbour at all takes the whole line.
+        local pairing = width >= HALVES_MIN
+        local lines, index = {}, 1
+        while index <= #list do
+            local row, other = list[index], list[index + 1]
+            local pairable = pairing and Pairable(row, attachedTo)
+            if pairable and other and Pairable(other, attachedTo) then
+                lines[#lines + 1] = { row, other, halves = true }
+                index = index + 2
+            else
+                local previous = lines[#lines]
+                lines[#lines + 1] = { row, halves = pairable and previous and previous.halves or nil }
+                index = index + 1
+            end
+        end
+        local y, rules, before = card.titled and CARD_HEADER + 1 or 0, 0, nil
+        local half = math.floor(width / 2)
+        for number, line in ipairs(lines) do
+            local first, second = line[1], line[2]
+            local firstWidth = line.halves and half or width
+            local target = first.layoutKind == "warning" and first.warningTarget
+            local attached = target and attachedTo[target] == first and before == target
+            -- Two rows on a line share the taller of their top lines.
+            local shared
+            if second then
+                local _, left = PlaceRow(first, firstWidth)
+                local _, right = PlaceRow(second, width - half)
+                shared = math.max(left or 0, right or 0)
+            end
+            local height = (PlaceRow(first, firstWidth, shared, attached))
+            if second then height = math.max(height, (PlaceRow(second, width - half, shared))) end
+            for column, row in ipairs(line) do
+                row:ClearAllPoints()
+                row:SetPoint("TOPLEFT", card, "TOPLEFT", column == 2 and half or 0, -y)
+                row:SetSize(column == 2 and width - half or firstWidth, height)
+                row.layoutTop = y
+            end
+            if number > 1 and not attached then
+                rules = rules + 1
+                local rule = Rule(card, rules)
+                rule:SetHeight(1)
+                rule:SetPoint("TOPLEFT", card, "TOPLEFT", 12, -y)
+                rule:SetPoint("TOPRIGHT", card, "TOPRIGHT", -12, -y)
+            end
+            if second then
+                rules = rules + 1
+                local rule = Rule(card, rules)
+                rule:SetSize(1, math.max(1, height - 18))
+                rule:SetPoint("TOPLEFT", card, "TOPLEFT", half, -(y + 9))
+            end
+            before = not second and first or nil
+            y = y + height
+        end
+        for spare = rules + 1, #card.rules do card.rules[spare]:Hide() end
+        if card.titled then
+            local reset = W.FitButton(card.reset, 24, 56)
+            card.title:SetWidth(math.max(1, width - ROW_LEFT - reset - 24))
+        end
+        return y + CARD_FOOT
+    end
+
+    -- Show each setting's changed mark and each card's Reset as the settings stand. Hidden
+    -- settings (a `When` that is false) do not count. Returns how many settings on the page differ
+    -- from their defaults, and which rows.
+    function layout:UpdateMarks()
+        local total, changed = 0, {}
+        for _, card in ipairs(self.cards) do
+            local count = 0
+            for _, row in ipairs(card.rows) do
+                local mark = row.layoutMark
+                if mark then
+                    local differs = (not row.isVisible or row.isVisible()) and row.layoutControl:IsChanged() and true or false
+                    mark:SetShown(differs)
+                    if differs then
+                        count = count + 1
+                        changed[row] = true
+                    end
+                end
+            end
+            if card.reset then card.reset:SetShown(count > 0) end
+            total = total + count
+        end
+        self.changedCount, self.changedRows = total, changed
+        return total, changed
+    end
+
+    -- List only the rows in `keep` (row -> true), or everything when nil.
+    function layout:SetKeep(keep)
+        self.keep = keep
+    end
+
+    -- Put every shown setting of a card that differs back to its default, with one refresh.
+    function layout:ResetCard(card)
+        local list = {}
+        for _, row in ipairs(card.rows) do
+            if row.layoutMark and (not row.isVisible or row.isVisible()) and row.layoutControl:IsChanged() then
+                list[#list + 1] = row.layoutControl
+            end
+        end
+        root:DismissTransient()
+        root.holdRefresh = true
+        for _, control in ipairs(list) do control:ResetSetting() end
+        root.holdRefresh = nil
+        if not root.retired then root:Refresh() end
+    end
+
+    -- Position every block; returns the page's height. Hidden rows take no space, and a card with
+    -- none of its rows showing is hidden. `self.sections` lists the titled cards on show.
     function layout:Reflow()
-        local y = TOP
+        self:UpdateMarks()
         local shown, attachedTo = {}, {}
-        for _, row in ipairs(self.rows) do shown[row] = not row.isVisible or row.isVisible() end
-        -- Each visible setting takes the first visible warning about it.
+        for _, row in ipairs(self.rows) do
+            local visible = not row.isVisible or row.isVisible()
+            if visible and self.keep then visible = self.keep[row] and true or false end
+            shown[row] = visible
+        end
+        -- Each shown setting takes the first shown warning about it.
         for _, row in ipairs(self.rows) do
             local target = row.warningTarget
             if target and shown[row] and shown[target] and not attachedTo[target] then attachedTo[target] = row end
         end
-        local previous
-        for _, row in ipairs(self.rows) do
-            local visible = shown[row]
-            local attached = row.layoutKind == "warning" and row.warningTarget
-                and attachedTo[row.warningTarget] == row
-            row:SetShown(visible)
-            if row.layoutKind == "control" then SetWarningOutline(row, attachedTo[row]) end
-            if visible then
-                if attached then
-                    -- Flush under its setting, taking back the outline's top inset; flush under
-                    -- any note between them.
-                    y = y + (previous == row.warningTarget and ATTACH_TOP or 0)
-                else
-                    y = y - row.layoutGap
+        local y, placed, any = PAGE_TOP, false, false
+        local sections = {}
+        local function Put(block, height, gap)
+            if placed then y = y + gap end
+            block:ClearAllPoints()
+            block:SetPoint("TOPLEFT", parent, "TOPLEFT", self.x, -y)
+            block:SetSize(self.width, height)
+            local top = y
+            y, placed = y + height, true
+            return top
+        end
+        for _, block in ipairs(self.blocks) do
+            if block.isCard then
+                local list = {}
+                for _, row in ipairs(block.rows) do
+                    row:SetShown(shown[row])
+                    if shown[row] then list[#list + 1] = row end
                 end
-                previous = row
-                local caption = row.layoutCaption
-                row:ClearAllPoints()
-                row:SetPoint("TOPLEFT", self.x, y)
-                row:SetWidth(self.width)
-                local height
-                if row.layoutKind == "heading" then
-                    caption:SetWidth(self.width)
-                    height = math.max(24, caption:GetStringHeight() + 12)
-                elseif row.layoutKind == "note" then
-                    caption:SetWidth(self.width)
-                    height = math.max(16, caption:GetStringHeight()) + 12
-                elseif row.layoutKind == "warning" then
-                    height = PlaceWarning(row, self.x, y, self.width, attached)
-                elseif row.layoutKind == "cards" then
-                    height = row:LayoutCards(self.width)
-                    row.searchMeta.y = y
-                elseif row.layoutKind == "promo" then
-                    height = row:LayoutPromo(self.width)
-                    row.searchMeta.y = y
-                else
-                    height = PlaceControlRow(row, self.width)
-                    row.layoutControl.searchMeta.y = y
+                block:SetShown(#list > 0)
+                if #list > 0 then
+                    any = true
+                    local top = Put(block, PlaceCard(block, list, self.width, attachedTo), CARD_SPACE)
+                    if block.titled then sections[#sections + 1] = { title = block.title:GetText(), top = top } end
+                    for _, row in ipairs(list) do
+                        local meta = row.layoutControl and row.layoutControl.searchMeta
+                        if meta then meta.y = -(top + row.layoutTop) end
+                    end
                 end
-                row:SetHeight(height)
-                y = y - height - (row.layoutKind == "warning" and 10 or 0)
+            else
+                block:SetShown(shown[block])
+                if shown[block] then
+                    local top = Put(block, PlaceRow(block, self.width), CARD_SPACE * 2)
+                    if block.searchMeta then block.searchMeta.y = -top end
+                end
             end
         end
-        self.y = y
-        parent:SetHeight(math.max(1, -y + 24))
-        if parent.UpdateScrollBar then parent:UpdateScrollBar() end
-        return -y + 24
+        local nothing = self.keep ~= nil and not any
+        empty:SetShown(nothing)
+        if nothing then Put(empty, PlaceRow(empty, self.width), CARD_SPACE) end
+        self.sections = sections
+        parent:SetHeight(math.max(1, y + PAGE_BOTTOM))
+        return y + PAGE_BOTTOM
     end
 
     function layout:Finish()
@@ -2052,11 +2371,12 @@ function W.NewLayout(parent, root, pageId, tabId, width)
             root.refreshers[#root.refreshers + 1] = function() self:Reflow() end
             -- Resizing the settings window changes the page width: rewrap every row to it.
             -- Reflow only changes the page height, so it cannot retrigger this.
-            parent:HookScript("OnSizeChanged", function(_, width)
-                local newWidth = math.max(200, (width or 0) - PAD_LEFT - PAD_RIGHT)
-                if width and width > 0 and math.abs(newWidth - self.width) >= 1 then
-                    self.width = newWidth
+            parent:HookScript("OnSizeChanged", function(_, newWidth)
+                local fitted = math.max(200, (newWidth or 0) - PAD_LEFT - PAD_RIGHT)
+                if newWidth and newWidth > 0 and math.abs(fitted - self.width) >= 1 then
+                    self.width = fitted
                     self:Reflow()
+                    if root.LayoutChanged then root:LayoutChanged(self) end
                 end
             end)
         end
