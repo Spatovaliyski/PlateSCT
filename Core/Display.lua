@@ -878,7 +878,7 @@ end
 -- isAutoAttack: the combat flavor credited this hit to your auto attack (exact on Classic API,
 -- a best guess on Modern API). White then wins over school colors and the preset default.
 function Render.OutgoingColor(self, preset, r, g, b, isHeal, isAutoAttack)
-    if isAutoAttack and not isHeal and self.db.whiteAutoAttacks ~= false then
+    if isAutoAttack and not isHeal and self.db.whiteAutoAttacks == true then
         local white = BD.AUTO_ATTACK_COLOR
         return white[1], white[2], white[3]
     end
