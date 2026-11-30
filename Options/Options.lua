@@ -173,7 +173,10 @@ local function CreateScrollView(parent, root)
         end
         if host.OnScroll then host.OnScroll(position, maximum) end
     end
+    -- Every scroll the reader makes (wheel, thumb, track, a tab, a search result) comes through
+    -- here, and ends any offset a refresh is still holding (frame:Refresh).
     local function SetScroll(value)
+        root.scrollHold = (root.scrollHold or 0) + 1
         scroll:SetVerticalScroll(math.min(MaxScroll(), math.max(0, value)))
         Update()
     end
@@ -612,14 +615,37 @@ local function BuildConfigFrame()
         BD:RequestOptionsPreview()
         BD.OptionsAreas.RefreshPreview()
     end
+    -- Put the open page back at `offset` (or as far down as it now goes) unless another page
+    -- opened. Uses the scroll frame directly, so it does not count as a scroll of the reader's.
+    local function HoldScroll(self, view, offset)
+        if self.disposed or self.activeView ~= view or not view:IsShown() then return end
+        local target = math.min(offset, view:MaxScroll())
+        if math.abs(view.scroll:GetVerticalScroll() - target) >= 1 then
+            view.scroll:SetVerticalScroll(target)
+            view:UpdateScroll()
+        end
+    end
+    -- A setting change re-lays every page out; the open page must stay where it was scrolled.
+    -- The offset is held now and again once the client has laid the window out, which may clamp
+    -- it; any scroll of the reader's in between (wheel, thumb, tab, search) cancels the hold.
     function frame:Refresh()
         if self.refreshing or self.disposed then return end
+        local view = self.activeView
+        local offset = view and view.scroll:GetVerticalScroll()
         StopMotion(self)
         self.refreshing = true
         for _, control in ipairs(self.controls) do control:Refresh() end
         for _, refresh in ipairs(self.refreshers) do refresh() end
         self.refreshing = false
         if self.previewPane then self:RefreshPreview() end
+        if view and offset and offset > 0 then
+            HoldScroll(self, view, offset)
+            self.scrollHold = (self.scrollHold or 0) + 1
+            local hold = self.scrollHold
+            C_Timer.After(0, function()
+                if self.scrollHold == hold then HoldScroll(self, view, offset) end
+            end)
+        end
     end
     frame.UpdateDependentStates = frame.Refresh
 
@@ -855,9 +881,14 @@ local function BuildConfigFrame()
         previewSwitch:SetChecked(BD.db.showOptionsPreview and true or false)
         previewSwitch:Paint()
         local top = HEADER_HEIGHT + TABS_HEIGHT + (shown and STAGE_HEIGHT or 0)
-        self.pageArea:ClearAllPoints()
-        self.pageArea:SetPoint("TOPLEFT", main, "TOPLEFT", 0, -top)
-        self.pageArea:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", 0, 0)
+        -- Re-anchor only when the preview comes or goes: this runs on every refresh, and moving
+        -- the page area invalidates the scroll frames inside it, which can reset their offset.
+        if self.pageTop ~= top then
+            self.pageTop = top
+            self.pageArea:ClearAllPoints()
+            self.pageArea:SetPoint("TOPLEFT", main, "TOPLEFT", 0, -top)
+            self.pageArea:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", 0, 0)
+        end
         for _, view in pairs(self.views) do view:UpdateScroll() end
         self:MarkTab()
     end
